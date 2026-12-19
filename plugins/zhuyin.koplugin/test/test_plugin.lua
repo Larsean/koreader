@@ -31,9 +31,9 @@ local loader = package.preload["ui/data/keyboardlayouts/zh_zhuyin_keyboard"]
 check(type(loader) == "function", "layout module served via package.preload")
 local loaded_path
 local real_dofile = dofile
-dofile = function(p) loaded_path = p; return "layout" end
+rawset(_G, "dofile", function(p) loaded_path = p; return "layout" end)
 local mod = loader()
-dofile = real_dofile
+rawset(_G, "dofile", real_dofile)
 check(mod == "layout" and loaded_path == root .. "/zh_zhuyin_keyboard.lua", "preload loads the file inside the plugin folder: " .. tostring(loaded_path))
 
 -- all files are present

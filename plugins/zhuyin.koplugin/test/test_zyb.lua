@@ -15,7 +15,7 @@ local function split(s, sep)
     return t
 end
 
-local n, same, diff, ok_chars, tot_chars, exact = 0, 0, 0, 0, 0, 0
+local n, same, diff = 0, 0, 0
 local by_set = {}
 local shown = 0
 local t0 = os.clock()

@@ -11,7 +11,7 @@ File layout (little endian):
   sections:          syl_off, syl_blob, word_off, word_blob,
                      keys     (10-byte records: u32 seq_off, u32 ent_start, u16 ent_count; sorted by
                                syllable-id sequence),
-                     seqpool, 
+                     seqpool,
                      entries  (6 bytes: u32 word_id, u16 q_uni; log10 P_uni = q / 1000 - 9),
                      bi_rows  (u32 per word, plus one row for the sentence start),
                      bi_pairs (4 bytes: u24 word_id + u8 q; P_bi = 10 ^ (-q / 32))

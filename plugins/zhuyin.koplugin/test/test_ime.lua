@@ -84,8 +84,7 @@ do
         if #syls <= 20 then
             local ime = newime()
             local host = new_host()
-            local sigs = {}
-            ime.on_change = function(m) sigs[m:bar_state().signature] = true end
+            ime.on_change = function(m) m:bar_state() end -- exercises the state computation on every change
             local keys = 0
             for _, syl in ipairs(syls) do
                 for _, ch in ipairs(ZI.chars_of(syl)) do press(ime, host, ch); keys = keys + 1 end
@@ -207,7 +206,7 @@ end
 
 -- ===== 6) going back: Left / Backspace =====
 do
-    local S6 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ", "ㄧˇ", "ㄗˋ" } -- the best path has 4 words: 我的 書桌 已 自
+    -- S6: the best path has 4 words: 我的 書桌 已 自
     check(#art:convert(S6).segments >= 3, "S6 has at least 3 words")
     local ime, host = typed(S6)
     press(ime, host, " ")

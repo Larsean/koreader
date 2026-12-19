@@ -536,7 +536,7 @@ function keyboard:genMenuItems()
                     local r = bench.run(art, PLUGIN_DIR .. "/bench_cases.tsv", clock)
                     local peak_kb = collectgarbage("count")
                     art:close()
-                    art = nil
+                    art = nil -- luacheck: ignore 311 (drop the reference so that the memory can be measured after collection)
                     collectgarbage(); collectgarbage()
                     local after_kb = collectgarbage("count")
                     local Device = require("device")

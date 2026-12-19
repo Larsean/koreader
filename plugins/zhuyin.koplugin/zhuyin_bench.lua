@@ -4,7 +4,6 @@ Replays real usage: convert a whole sentence once, then re-decode the remaining 
 every confirmed word, and time each call. clock() must return wall-clock time in milliseconds.
 ]]
 local M = {}
-local unpack_ = table.unpack or unpack -- LuaJIT usually has unpack; table.unpack only exists in 5.2-compatible mode
 
 local function percentile(sorted, p)
     if #sorted == 0 then return 0 end

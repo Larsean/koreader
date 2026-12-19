@@ -12,10 +12,10 @@ end
 
 -- ===== fake KOReader environment =====
 local real_dofile = dofile
-function dofile(p)
+rawset(_G, "dofile", function(p)
     if p:match("^frontend/") then p = kodir .. "/" .. p end
     return real_dofile(p)
-end
+end)
 local saved = {}
 G_reader_settings = {
     readSetting = function(_, k, default)
@@ -189,11 +189,6 @@ local function bar_text(i) return kb.layout[1][2 + i][1][1][1].text end -- candi
 -- text widget of the strip: key -> Frame -> Center -> LeftContainer -> HorizontalGroup{ spacer, text }
 local function strip_widget_of(layout) local c = layout[1][2][1][1][1]; if c.is_left then return c[1][2], c end; return c, c end -- the blank initial state is still the default centered widget
 local function strip_text() return (strip_widget_of(kb.layout)).text end
-local function bar_all()
-    local t = {}
-    for i = 1, 5 do t[i] = bar_text(i) end
-    return t
-end
 local function tap_chip(i) kb.layout[1][2 + i].callback() end
 local function tap_next() kb.layout[1][8].callback() end
 local function tap_prev() kb.layout[1][1].callback() end
