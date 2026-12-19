@@ -1,7 +1,7 @@
--- 一致性測試:Lua 解碼結果必須與 Python Artifact.decode 完全相同。
--- 用法: luajit plugins/zhuyin.koplugin/test/test_zyb.lua dist/zhuyin-lite.zyb data/lua_cases_lite.tsv [最多句數]
+-- Consistency test: the Lua decode result must be identical to the reference Python decoder.
+-- Usage: luajit plugins/zhuyin.koplugin/test/test_zyb.lua dist/zhuyin-lite.zyb data/lua_cases_lite.tsv [max sentences]
 local here = arg[0]:match("^(.*)/[^/]*$") or "."
-package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- 測試在 test/,被測模組在上一層
+package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- the tests are in test/, the modules under test one level up
 local zyb = require("zyb")
 
 local art_path, cases_path, limit = arg[1], arg[2], tonumber(arg[3] or "0")

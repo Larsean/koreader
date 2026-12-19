@@ -20,9 +20,11 @@ the candidate row that actually changed are refreshed.
 ## Installation
 
 1. Copy this folder to `plugins/zhuyin.koplugin` (or into a folder listed in `extra_plugin_paths`).
-2. Put the dictionary file `zhuyin-lite.zyb` in `<KOReader data directory>/zhuyin/`
-   (on Kobo: `.adds/koreader/zhuyin/`). A different location can be set with the `artifact` field of the
-   `keyboard_chinese_zhuyin_settings` setting.
+2. Download the dictionary file `zhuyin-lite.zyb` from the
+   [releases page](https://github.com/Larsean/koreader/releases/tag/zhuyin-dict-1) and put it in
+   `<KOReader data directory>/zhuyin/` (on Kobo: `.adds/koreader/zhuyin/`). The SHA-256 of the file is
+   `94e611a8302ff6a8faa7824097cac903f81882c52239b4d3b0762e773c625d2b`. A different location can be set
+   with the `artifact` field of the `keyboard_chinese_zhuyin_settings` setting.
 3. Restart KOReader and enable *Zhuyin* under Settings → Keyboard → Keyboard layouts.
 
 Without the dictionary the keyboard still loads, and shows a message when conversion is attempted.
@@ -32,7 +34,8 @@ Without the dictionary the keyboard still loads, and shows a message when conver
 `zhuyin-lite.zyb` is a read-only binary file (header, syllable and word tables, unigram entries and bigram
 pairs, all indexed for lookup by binary search). `zyb.lua` reads it with `io.seek`/`io.read` and runs a beam
 search (width 32) over the syllable lattice, scoring each word with an interpolated unigram/bigram model.
-The file is produced by a separate pipeline that is not part of this repository.
+The file is produced by a separate pipeline that is not part of this repository. The word list and readings
+come from the libchewing dictionary; the frequencies were recounted from public Traditional Chinese text.
 
 ## Tests
 

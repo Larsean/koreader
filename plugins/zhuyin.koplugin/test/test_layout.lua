@@ -1,7 +1,7 @@
--- 鍵盤配置 + 候選列 + KOReader 轉接層測試(用假的 KOReader 模組;不是在真的 KOReader 裡跑)。
--- 用法: luajit plugins/zhuyin.koplugin/test/test_layout.lua dist/zhuyin-lite.zyb data/dachen.tsv <koreader 目錄>
+-- Keyboard layout + candidate row + KOReader adapter test (fake KOReader modules; this does not run inside a real KOReader).
+-- Usage: luajit plugins/zhuyin.koplugin/test/test_layout.lua dist/zhuyin-lite.zyb test/dachen.tsv <KOReader directory>
 local here = arg[0]:match("^(.*)/[^/]*$") or "."
-package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- 測試在 test/,被測模組在上一層
+package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- the tests are in test/, the modules under test one level up
 local art_path, dachen_path, kodir = arg[1], arg[2], arg[3]
 
 local fails, checks = 0, 0
@@ -10,7 +10,7 @@ local function check(cond, msg)
     if not cond then fails = fails + 1; print("FAIL: " .. msg) end
 end
 
--- ===== 假的 KOReader 環境 =====
+-- ===== fake KOReader environment =====
 local real_dofile = dofile
 function dofile(p)
     if p:match("^frontend/") then p = kodir .. "/" .. p end
@@ -47,13 +47,13 @@ package.preload["ui/widget/horizontalspan"] = function() return { new = function
 package.preload["ui/widget/textwidget"] = function()
     return { new = function(_, t)
         local w = { text = t.text, face = t.face, bold = t.bold }
-        function w:getWidth() return #self.text * 10 * (self.face.orig_size / 22) end -- 約每個位元組 10px
+        function w:getWidth() return #self.text * 10 * (self.face.orig_size / 22) end -- about 10 px per byte
         function w:free() self.freed = true end
         return w
     end }
 end
 package.preload["util"] = function()
-    -- 與 KOReader util.wrapMethod 相同語意(frontend/util.lua)
+    -- same semantics as KOReader's util.wrapMethod (frontend/util.lua)
     local mt = { __call = function(self, ...)
         if self.before_callback then self.before_callback(self.target_table, ...) end
         if self.func then return self.func(...) end
@@ -74,7 +74,7 @@ package.preload["util"] = function()
         return w
     end }
 end
--- 假 VirtualKeyboard:addKeys 依真實的規則(寬度權重、label 取法)建立假按鍵
+-- Fake VirtualKeyboard: addKeys builds fake keys following the real rules (width weights, how labels are taken)
 package.preload["ui/widget/virtualkeyboard"] = function()
     local VK = {}
     VK.__index = VK
@@ -95,7 +95,7 @@ package.preload["ui/widget/virtualkeyboard"] = function()
                 local cc = { label_widget_placeholder = true, dimen = { w = width, h = 45 } }
                 cc[1] = { text = label, free = function() end, getWidth = function() return 0 end }
                 local vk = { flash_keyboard = true, key = key, label = label, width = width, bordersize = 0, [1] = { [1] = cc, dimen = { x = j * 100, y = i * 50, w = 90, h = 45 } } }
-                vk.callback = function() self.inputbox:addChars(key) end -- 與真實預設行為相同:送出 key
+                vk.callback = function() self.inputbox:addChars(key) end -- same as the real default behavior: send key
                 self.layout[i][j] = vk
             end
         end
@@ -107,8 +107,8 @@ local VK = require("ui/widget/virtualkeyboard")
 local kb_module = require("zh_zhuyin_keyboard")
 local ZI = require("zhuyin_ime")
 
--- ===== 1) 鍵位與 keymap.py 的標準大千一致 =====
-local expect = {} -- qwerty 鍵 -> 注音符號
+-- ===== 1) key positions equal the standard Dachen layout =====
+local expect = {} -- qwerty key -> Zhuyin symbol
 for line in io.lines(dachen_path) do
     local sym, key = line:match("^(%S+)\t(%S+)$")
     expect[key] = sym
@@ -116,7 +116,7 @@ end
 local rows = { "1234567890-", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./" }
 local seen = 0
 for r = 1, 4 do
-    local row = kb_module.keys[1 + r] -- 第 1 列是候選列
+    local row = kb_module.keys[1 + r] -- row 1 is the candidate row
     check(#row == #rows[r], "row " .. r .. " key count")
     for c = 1, #rows[r] do
         local key = rows[r]:sub(c, c)
@@ -132,7 +132,7 @@ local n_expect = 0
 for _ in pairs(expect) do n_expect = n_expect + 1 end
 check(seen == n_expect, string.format("all %d keymap symbols placed (layout has %d)", n_expect, seen))
 
--- ===== 2) 每列寬度合計 = 第一列鍵數(KOReader 以此為單位),整個鍵盤才會對齊 =====
+-- ===== 2) the widths of every row sum to the key count of the first row (KOReader's unit), so the whole keyboard lines up =====
 local unit = #kb_module.keys[1]
 check(unit == 8, "bar row has ‹ + strip + 5 + ›")
 check(#kb_module.keys == 6, "six rows")
@@ -146,7 +146,7 @@ for r = 1, #kb_module.keys do
 end
 check(kb_module.min_layer == 2 and kb_module.max_layer == 4, "layer range")
 
--- ===== 3) 轉接層 + 候選列:假輸入框(含 charlist/charpos/initTextBox,走真實的直接編輯路徑)、假鍵盤 =====
+-- ===== 3) adapter + candidate row: fake text box (with charlist / charpos / initTextBox, using the real direct-edit path) and fake keyboard =====
 local zyb = require("zyb")
 local art = assert(zyb.open(art_path))
 local st = G_reader_settings:readSetting("keyboard_chinese_zhuyin_settings")
@@ -154,7 +154,7 @@ st.artifact = art_path
 
 local function new_inputbox()
     local ib = { charlist = {}, charpos = 1, layouts = 0, cursor_moves = 0 }
-    function ib:initTextBox() self.layouts = self.layouts + 1 end -- 真實版會重排文字並要求重繪
+    function ib:initTextBox() self.layouts = self.layouts + 1 end -- the real one lays the text out again and requests a redraw
     function ib:addChars(s)
         local added = ZI.chars_of(s)
         for i = #added, 1, -1 do table.insert(self.charlist, self.charpos, added[i]) end
@@ -180,14 +180,14 @@ end
 
 local ib = new_inputbox()
 local kb = setmetatable({ KEYS = kb_module.keys, inputbox = ib, keyboard_layer = 2 }, VK)
-kb:addKeys()                          -- 真實流程:VirtualKeyboard:init → initLayer → addKeys(被我們掛的 hook 綁定候選列)
-local unwrap = kb_module.wrapInputBox(ib) -- init 結尾
+kb:addKeys()                          -- real flow: VirtualKeyboard:init -> initLayer -> addKeys (our hook binds the candidate row)
+local unwrap = kb_module.wrapInputBox(ib) -- end of init
 check(type(unwrap) == "function", "wrapInputBox returns unwrap fn")
 check(kb_module.wrapInputBox(ib) == nil, "second wrap is a no-op")
 
-local function bar_text(i) return kb.layout[1][2 + i][1][1][1].text end -- 候選格 i(第 1 列:‹ 注音條 c1..c5 ›)
--- 注音條的文字元件:鍵 → Frame → Center → LeftContainer → HorizontalGroup{ 間隔, 文字 }
-local function strip_widget_of(layout) local c = layout[1][2][1][1][1]; if c.is_left then return c[1][2], c end; return c, c end -- 空白的初始狀態還是預設的置中元件
+local function bar_text(i) return kb.layout[1][2 + i][1][1][1].text end -- candidate cell i (row 1: [<] strip c1..c5 [>])
+-- text widget of the strip: key -> Frame -> Center -> LeftContainer -> HorizontalGroup{ spacer, text }
+local function strip_widget_of(layout) local c = layout[1][2][1][1][1]; if c.is_left then return c[1][2], c end; return c, c end -- the blank initial state is still the default centered widget
 local function strip_text() return (strip_widget_of(kb.layout)).text end
 local function bar_all()
     local t = {}
@@ -211,23 +211,23 @@ end
 local S4 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ" }
 local S6 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ", "ㄧˇ", "ㄗˋ" }
 
--- 3a0) 按鍵反白:候選列一律關;注音鍵預設關(每次反白 = 額外兩次電子紙重繪)
+-- 3a0) key highlight: always off for the candidate row; off by default for Zhuyin keys (each highlight = two extra e-ink redraws)
 for r, row in ipairs(kb.layout) do
     for _, vk in ipairs(row) do
         check(vk.flash_keyboard == false, string.format("key highlight off by default (row %d)", r))
     end
 end
 
--- 3a) 閒置:候選列空白
+-- 3a) idle: candidate row blank
 check(bar_text(1) == " " and bar_text(5) == " " and strip_text() == " ", "bar blank when idle: [" .. strip_text() .. "]")
 
--- 3b) 打字階段:輸入框完全不動;已輸入的注音顯示在候選列(最新在右),每按一個鍵只重畫變動的那一格
+-- 3b) typing: the text box is not touched at all; the typed Zhuyin is shown in the strip, and each key press redraws only the cell that changed
 local max_key_region_w = 0
 local layouts_before = ib.layouts
 for idx, x in ipairs(S6) do
     local d_before = #dirty
     press_syllable(x)
-    if idx == 2 then -- 第 2 個音節:每個鍵只動「那一格」
+    if idx == 2 then -- second syllable: every key touches only that one cell
         for k = d_before + 1, #dirty do max_key_region_w = math.max(max_key_region_w, dirty[k].w) end
     end
 end
@@ -236,7 +236,7 @@ check(max_key_region_w > 0 and max_key_region_w <= 90, "each key press refreshes
 check(strip_text() == strip_of(S6), "strip shows the typed zhuyin in one cell (newest kept): " .. strip_text())
 check(bar_text(1) == " " and bar_text(4) == " ", "candidate cells stay empty while typing")
 check(bar_text(5) == "Convert", "Convert button at the right end")
-do -- 注音條靠左排,不置中:每次內容變動,文字的起點都固定
+do -- the strip text is left-aligned, not centered: whatever the content, the start of the text stays fixed
     local _, container = strip_widget_of(kb.layout)
     check(container.is_left and container.dimen.w > 0, "strip text is left-aligned (LeftContainer spanning the whole key)")
     local w1 = container.dimen.w
@@ -244,10 +244,10 @@ do -- 注音條靠左排,不置中:每次內容變動,文字的起點都固定
     local _, c2 = strip_widget_of(kb.layout)
     check(c2.dimen.w == w1 and c2.is_left, "container (and so the text origin) does not move as the text grows")
     ib:delChar()
-    -- 候選格仍是置中
+    -- candidate cells are still centered
     check(not kb.layout[1][7][1][1][1].is_left, "candidate cells stay centered")
 end
-do -- 注音條字級較小(約 0.7 倍),候選格字級維持不變
+do -- the strip font is smaller (about 0.7x), the candidate font is unchanged
     local strip_face = (strip_widget_of(kb.layout)).face.orig_size
     local conv_face = kb.layout[1][7][1][1][1].face.orig_size
     check(strip_face < conv_face and strip_face <= math.floor(22 * 0.7), string.format("strip font smaller (%d) than candidate font (%d)", strip_face, conv_face))
@@ -260,16 +260,16 @@ check(strip_text() == strip_of(S6, " ㄋㄧ"), "symbols accumulate: " .. strip_t
 ib:delChar(); ib:delChar()
 check(strip_text() == strip_of(S6) and ib:text() == "", "backspace removes the half-typed symbols; box still untouched")
 
--- 3b2) 停頓自動轉換:UIManager 排了一個 0.6 秒的計時器(每個音節重新排,永遠只有一個)
+-- 3b2) auto-convert after a pause: UIManager has one 0.6 s timer scheduled (restarted on every syllable; there is only ever one)
 check(#scheduled == 1 and math.abs(scheduled[1].secs - 0.6) < 1e-9, string.format("auto-convert scheduled once at 0.6s (%d timers)", #scheduled))
 
--- 3c) 計時器到點(或手動點「轉換」):一次重排;出現【】;候選列換成目前這個詞的候選
+-- 3c) the timer fires (or Convert is tapped): one relayout; the markers appear; the candidate row shows the candidates of the current word
 local conv = art:convert(S6)
 local l0, d0 = ib.layouts, #dirty
 do
     local timer = scheduled[1]
     scheduled[1] = nil
-    timer.fn() -- UIManager 在 0.6 秒後會呼叫它
+    timer.fn() -- UIManager calls it after 0.6 s
 end
 check(ib.layouts - l0 == 1, "convert = one input-box layout, got " .. (ib.layouts - l0))
 check(ib:text() == "【" .. conv.segments[1].text .. "】" .. (function() local t = {} for i = 2, #conv.segments do t[#t + 1] = conv.segments[i].text end return table.concat(t) end)(), "converted text: " .. ib:text())
@@ -277,11 +277,11 @@ check(#dirty > d0, "bar refreshed once for the mode change")
 for i = 1, math.min(5, #conv.items) do check(bar_text(i) == conv.items[i].text, "chip " .. i .. " = candidate of current word") end
 do
     local r = dirty[#dirty]
-    -- 「轉換」鍵 → 候選:只有第 1~5 格(與可能出現的 ›)變,‹ 沒變,所以區域不該從 ‹ 開始
+    -- Convert key -> candidates: only cells 1-5 (and possibly the next-page key) change, [<] does not, so the region must not start at [<]
     check(r and r.x <= kb.layout[1][3][1].dimen.x and r.x + r.w >= kb.layout[1][7][1].dimen.x and r.x >= kb.layout[1][2][1].dimen.x, "refresh region covers the 5 changed chips")
 end
 
--- 3d) 點一個候選:確認並跳下一個詞;只重排一次;已確認的字不動
+-- 3d) tap a candidate: confirm and jump to the next word; only one relayout; confirmed characters stay untouched
 local pos = 1
 for i = 2, math.min(5, #conv.items) do if conv.items[i].k == conv.items[1].k then pos = i; break end end
 local item = conv.items[pos]
@@ -294,12 +294,12 @@ check(ib:text():sub(1, #item.text) == item.text, "chosen word committed in place
 check(ib:text() == item.text .. "【" .. conv2.segments[1].text .. "】" .. (function() local t = {} for i = 2, #conv2.segments do t[#t + 1] = conv2.segments[i].text end return table.concat(t) end)(), "next word marked: " .. ib:text())
 check(bar_text(1) == conv2.items[1].text, "candidates now for the next word")
 
--- 3e) 換層(重建按鍵)後,候選列由輸入法狀態重新填回
+-- 3e) after a layer change (keys rebuilt) the candidate row is refilled from the IME state
 kb.keyboard_layer = 4; kb:addKeys()
 check(bar_text(1) == conv2.items[1].text, "bar survives layer switch")
 kb.keyboard_layer = 2; kb:addKeys()
 
--- 3f) → 接受目前的詞並前進(不移動游標);← 退回;一路確認到最後自動送出
+-- 3f) Right accepts the current word and advances (the cursor does not move); Left goes back; confirming up to the end commits automatically
 ib.cursor_moves = 0
 ib:rightChar()
 check(ib.cursor_moves == 0, "→ in selecting advances, does not move the cursor")
@@ -313,10 +313,10 @@ ib.cursor_moves = 0
 ib:rightChar()
 check(ib.cursor_moves == 1, "idle → moves the cursor normally")
 
--- 3g) 翻頁:‹ › 只在可翻時顯示
+-- 3g) paging: [<] [>] are shown only when a page turn is possible
 ib:clear()
 for _, x in ipairs(S4) do press_syllable(x) end
-ib:addChars(" ")  -- 空白 = 轉換
+ib:addChars(" ")  -- Space = convert
 local c4 = art:convert(S4)
 check(kb.layout[1][1][1][1][1].text == " ", "no ‹ on first page")
 if #c4.items > 5 then
@@ -327,14 +327,14 @@ if #c4.items > 5 then
     check(bar_text(1) == c4.items[1].text, "back to page 1")
 end
 
--- 3h) 退格:逐詞退回,再回到打字階段;Enter 直接送出最佳句
-ib:delChar()   -- 在第一個詞時退格 → 回到打字階段
+-- 3h) Backspace: back one word at a time, then back to typing; Enter commits the best sentence directly
+ib:delChar()   -- Backspace on the first word -> back to typing
 check(ib:text() == "", "backspace at first word → converted text removed: '" .. ib:text() .. "'")
 check(strip_text() == strip_of(S4) and bar_text(5) == "Convert", "bar back to typing, strip shows the typed zhuyin: " .. strip_text())
 ib:addChars("\n")
 check(ib:text() == art:decode(S4), "Enter commits the best sentence: " .. ib:text())
 
--- 3i) 標點、點選別處
+-- 3i) punctuation, tap elsewhere
 ib:clear()
 for _, x in ipairs({ "ㄋㄧˇ", "ㄏㄠˇ" }) do press_syllable(x) end
 ib:addChars("，")
@@ -345,18 +345,18 @@ ib:addChars(" ")
 ib:onTapTextBox()
 check(ib:text() == art:decode(S4) and bar_text(1) == " ", "tap elsewhere while selecting accepts the best path: " .. ib:text())
 
--- 3j) 卸載:候選列不再綁定,輸入法回到原樣輸入
+-- 3j) unwrap: the candidate row is no longer bound, the IME is back to plain input
 unwrap()
 check(kb_module.keys == kb.KEYS, "keys intact")
 ib:clear(); ib:addChars("x")
 check(ib:text() == "x", "after unwrap input is passthrough")
 
--- 3k) 切換到別的鍵盤配置:addKeys 的 hook 不能誤綁
+-- 3k) switching to another keyboard layout: the addKeys hook must not bind by mistake
 local other = setmetatable({ KEYS = { { { "a", "a", "a", "a" } } }, inputbox = new_inputbox(), keyboard_layer = 2 }, VK)
 other:addKeys()
 check(#other.layout == 1, "other layouts unaffected by hook")
 
--- ===== 4) 選單 =====
+-- ===== 4) menu =====
 local function find_item(items, key)
     for _, it in ipairs(items) do if it.text and it.text:find(key, 1, true) then return it end end
     for _, it in ipairs(items) do if it.text_func and it.text_func():find(key, 1, true) then return it end end
@@ -367,7 +367,7 @@ check(t_time and t_time.checked_func() == false, "menu: show_time default off")
 t_time.callback()
 check(saved["keyboard_chinese_zhuyin_settings"].show_time == true, "menu toggles save settings")
 
--- 自動轉換時間:子選單是單選,預設 0.6 秒;改成「關閉」後不再排程
+-- Auto-convert time: the submenu is a radio list, default 0.6 s; after switching to "off" nothing is scheduled any more
 local t_auto = find_item(items, "Auto-convert after pause")
 check(t_auto and t_auto.text_func():find("0.6", 1, true), "menu shows the current delay: " .. tostring(t_auto and t_auto.text_func()))
 local radios = t_auto.sub_item_table
@@ -384,7 +384,7 @@ do
     check(#scheduled == 0, "no timer scheduled when auto-convert is off")
     un()
 end
-radios[4].callback() -- 0.7 秒
+radios[4].callback() -- 0.7 s
 do
     local ibx = new_inputbox()
     local kbx = setmetatable({ KEYS = kb_module.keys, inputbox = ibx, keyboard_layer = 2 }, VK)
@@ -397,7 +397,7 @@ do
     check(#scheduled == 0, "closing the keyboard cancels the pending timer")
 end
 
--- 輸入框回顯:預設關;打開後打字階段也把原始注音寫進輸入框
+-- Text box echo: off by default; when enabled, the raw Zhuyin is also written into the text box while typing
 local t_echo = find_item(items, "Also show typed zhuyin")
 check(t_echo and t_echo.checked_func() == false, "menu: inline echo default off")
 t_echo.callback()
@@ -410,9 +410,9 @@ do
     check(ibx:text() == "ㄋㄧˇ", "inline echo on: typed zhuyin also appears in the box: '" .. ibx:text() .. "'")
     un()
 end
-t_echo.callback() -- 還原
+t_echo.callback() -- restore
 
--- 按鍵反白選項:預設關;打開後注音鍵恢復反白(全域設定),候選列仍然不反白
+-- Key highlight option: off by default; when enabled the Zhuyin keys are highlighted again (global setting), the candidate row never is
 local t_hi = find_item(items, "Highlight typing keys")
 check(t_hi and t_hi.checked_func() == false, "menu: key highlight default off")
 local kb2 = setmetatable({ KEYS = kb_module.keys, inputbox = new_inputbox(), keyboard_layer = 2 }, VK)
@@ -427,13 +427,13 @@ for r, row in ipairs(kb2.layout) do
 end
 check(bar_on == 0, "candidate bar never highlights")
 check(typing_on > 0, "typing keys highlight again when enabled")
--- 重建按鍵(換層)後仍遵守設定
+-- still respected after the keys are rebuilt (layer change)
 kb2.keyboard_layer = 4; kb2:addKeys()
 local still = 0
 for r, row in ipairs(kb2.layout) do for _, vk in ipairs(row) do if r > 1 and vk.flash_keyboard then still = still + 1 end end end
 check(still > 0, "setting persists across layer rebuild")
 
--- 注音條太長時:打字保留尾端(最新輸入),並以 … 標示
+-- A too long strip: while typing keep the end (the newest input), marked with ...
 do
     local long = {}
     for i = 1, 10 do long[#long + 1] = "ㄨㄛˇ" end

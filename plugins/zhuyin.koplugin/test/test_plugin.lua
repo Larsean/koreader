@@ -1,5 +1,5 @@
--- 外掛註冊測試:main.lua 會把注音鍵盤註冊進 KOReader(用假模組,不是真的 KOReader)。
--- 用法: luajit plugins/zhuyin.koplugin/test/test_plugin.lua
+-- Plugin registration test: main.lua registers the Zhuyin keyboard with KOReader (fake modules, not a real KOReader).
+-- Usage: luajit plugins/zhuyin.koplugin/test/test_plugin.lua
 local here = arg[0]:match("^(.*)/[^/]*$") or "."
 local root = here .. "/.."
 local fails, checks = 0, 0
@@ -26,7 +26,7 @@ check(VK.lang_has_submenu.zh_zy == true, "layout has a settings submenu")
 check(Language.language_names.zh_zy ~= nil, "layout has a display name")
 check(VK.lang_to_keyboard_layout.en == "en_keyboard", "existing layouts untouched")
 
--- 鍵盤配置模組由本外掛資料夾提供(preload),不是 KOReader 的 frontend/
+-- The keyboard layout module is served from this plugin's folder (preload), not from KOReader's frontend/
 local loader = package.preload["ui/data/keyboardlayouts/zh_zhuyin_keyboard"]
 check(type(loader) == "function", "layout module served via package.preload")
 local loaded_path
@@ -36,7 +36,7 @@ local mod = loader()
 dofile = real_dofile
 check(mod == "layout" and loaded_path == root .. "/zh_zhuyin_keyboard.lua", "preload loads the file inside the plugin folder: " .. tostring(loaded_path))
 
--- 所有檔案都存在
+-- all files are present
 for _, f in ipairs({ "_meta.lua", "main.lua", "zyb.lua", "zhuyin_ime.lua", "zh_zhuyin_keyboard.lua", "zhuyin_bench.lua", "bench_cases.tsv" }) do
     local h = io.open(root .. "/" .. f, "r")
     check(h ~= nil, "plugin file present: " .. f)

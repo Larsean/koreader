@@ -1,10 +1,10 @@
 --[[
-zhuyin_bench.lua — 解碼速度測試(電腦與 Kobo 共用)。
-模擬真實打字:每打完一個音節就做一次 analyze(輸入法每按一個音節實際執行的運算),量每次耗時。
-clock() 必須回傳「牆上時間(毫秒)」。
+zhuyin_bench.lua - decode speed benchmark (shared by desktop and device).
+Replays real usage: convert a whole sentence once, then re-decode the remaining syllables after
+every confirmed word, and time each call. clock() must return wall-clock time in milliseconds.
 ]]
 local M = {}
-local unpack_ = table.unpack or unpack -- LuaJIT 通常是 unpack,5.2 相容模式才有 table.unpack
+local unpack_ = table.unpack or unpack -- LuaJIT usually has unpack; table.unpack only exists in 5.2-compatible mode
 
 local function percentile(sorted, p)
     if #sorted == 0 then return 0 end
@@ -12,8 +12,9 @@ local function percentile(sorted, p)
     return sorted[i]
 end
 
--- cases_path: 每行一句,音節以空白分隔。
--- 模擬真實操作:整串轉換一次(convert),之後每確認一個詞就以它為前文重算剩餘音節,直到結束。
+-- cases_path: one sentence per line, syllables separated by spaces.
+-- Simulates real use: convert the whole string once, then after each confirmed word re-decode
+-- the remaining syllables using that word as context, until the end.
 function M.run(art, cases_path, clock)
     local sentences = {}
     for line in io.lines(cases_path) do

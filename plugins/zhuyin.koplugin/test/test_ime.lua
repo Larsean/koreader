@@ -1,15 +1,15 @@
--- 注音輸入狀態機測試(假輸入框)。
--- 用法: luajit plugins/zhuyin.koplugin/test/test_ime.lua dist/zhuyin-lite.zyb data/lua_cases_lite.tsv [句數]
+-- Zhuyin input state machine test (fake text box).
+-- Usage: luajit plugins/zhuyin.koplugin/test/test_ime.lua dist/zhuyin-lite.zyb data/lua_cases_lite.tsv [sentences] [inline|noinline]
 local here = arg[0]:match("^(.*)/[^/]*$") or "."
-package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- 測試在 test/,被測模組在上一層
+package.path = here .. "/?.lua;" .. here .. "/../?.lua;" .. package.path -- the tests are in test/, the modules under test one level up
 local zyb = require("zyb")
 local ZI = require("zhuyin_ime")
 
 local art = assert(zyb.open(arg[1]))
 local cases_path, limit = arg[2], tonumber(arg[3] or "300")
--- arg[4] == "noinline":打字階段不把原始注音寫進輸入框(預設行為,注音顯示在候選列);否則同時回顯
+-- arg[4] == "noinline": the raw Zhuyin is not written into the text box while typing (default behavior, it is shown in the candidate row); otherwise it is echoed as well
 local INLINE = arg[4] ~= "noinline"
-local function E(s) return INLINE and s or "" end -- 打字階段輸入框裡「應該有」的原始注音
+local function E(s) return INLINE and s or "" end -- the raw Zhuyin the text box "should contain" while typing
 local function newime(opts)
     opts = opts or {}
     opts.art = art
@@ -27,7 +27,7 @@ local function check(cond, msg)
     end
 end
 
--- 假輸入框(只在尾端編輯)。renders = 對輸入框的「重繪次數」(每次 replace / 直接輸入一次)
+-- Fake text box (edited at the end only). renders = number of "redraws" of the text box (one per replace / direct input)
 local function new_host(no_replace)
     local h = { buf = {}, renders = 0, dels = 0 }
     local function del_n(n) for _ = 1, n do table.remove(h.buf) end h.dels = h.dels + n end
@@ -41,14 +41,14 @@ local function new_host(no_replace)
     return h
 end
 
--- 與 KOReader 轉接層相同的分派:IME 沒處理就直接寫進輸入框
+-- same dispatch as the KOReader adapter: if the IME does not handle a key it is written into the text box directly
 local function press(ime, host, ch)
     if not ime:key(host, ch) then host.add(ch) end
 end
 local function type_syllable(ime, host, syl)
     local cs = ZI.chars_of(syl)
     for _, c in ipairs(cs) do press(ime, host, c) end
-    if ZI.category(cs[#cs]) ~= 4 then press(ime, host, " ") end -- 一聲
+    if ZI.category(cs[#cs]) ~= 4 then press(ime, host, " ") end -- first tone
 end
 local function split(s, sep)
     local t = {}
@@ -74,7 +74,7 @@ end
 local S4 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ" }
 local S6 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ", "ㄧˇ", "ㄗˋ" }
 
--- ===== 1) 打字階段:只附加原始注音,不解碼、候選列不變 =====
+-- ===== 1) typing: only the raw Zhuyin is appended, nothing is decoded, the candidate row does not change =====
 do
     local total_syl, total_keys = 0, 0
     local n = 0
@@ -105,7 +105,7 @@ do
     print(string.format("[1] typed %d sentences (%d syllables, %d key presses): no decoding while typing; input-box refreshes %s", n, total_syl, total_keys, INLINE and "<= 1 per key" or "= 0"))
 end
 
--- ===== 2) 轉換:空白 → 選字階段,一次重繪;文字 = 【第一個詞】+ 其餘最佳路徑 =====
+-- ===== 2) convert: Space -> selecting, one redraw; text = [first word] + rest of the best path =====
 do
     local ime, host = typed(S4)
     local before = host.renders
@@ -119,7 +119,7 @@ do
     check(st.mode == "selecting" and #st.chips == 5 and st.chips[1].item.text == conv.segments[1].text, "bar shows candidates of the current word, current word first")
 end
 
--- ===== 3) 空白/→ 逐詞前進:最後一個詞後自動送出;文字與最佳句一致 =====
+-- ===== 3) Space / Right advance word by word: after the last word the sentence is committed; the text equals the best sentence =====
 do
     local same, tot = 0, 0
     local n = 0
@@ -148,7 +148,7 @@ do
     print(string.format("[3] walked %d sentences forward word-by-word: %d identical to one-shot decode", tot, same))
 end
 
--- ===== 4) Enter:轉換並直接送出最佳句(與一次解碼完全相同) =====
+-- ===== 4) Enter: convert and commit the best sentence directly (identical to a single decode) =====
 do
     local n = 0
     for line in io.lines(cases_path) do
@@ -166,7 +166,7 @@ do
     end
 end
 
--- ===== 5) 點候選(隨機選):已確認的文字不被改動;其餘由新前文重新解碼;最後自動送出 =====
+-- ===== 5) tapping candidates (random): confirmed text is never changed; the rest is decoded again with the new context; the sentence is committed at the end =====
 do
     math.randomseed(20261219)
     local walks, picks = 0, 0
@@ -205,9 +205,9 @@ do
     print(string.format("[5] random touch-selection: %d sentences, %d picks", walks, picks))
 end
 
--- ===== 6) 退回:← / 退格 =====
+-- ===== 6) going back: Left / Backspace =====
 do
-    local S6 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ", "ㄧˇ", "ㄗˋ" } -- 最佳路徑 4 個詞:我的 書桌 已 自
+    local S6 = { "ㄨㄛˇ", "ㄉㄜ˙", "ㄕㄨ", "ㄓㄨㄛ", "ㄧˇ", "ㄗˋ" } -- the best path has 4 words: 我的 書桌 已 自
     check(#art:convert(S6).segments >= 3, "S6 has at least 3 words")
     local ime, host = typed(S6)
     press(ime, host, " ")
@@ -222,7 +222,7 @@ do
     check(ime:arrow(host, 1) == false and not ime:composing() and host.text() == raw_of(S6), "→ while typing commits raw and moves cursor")
 end
 
--- ===== 7) 打字階段的退格/取代/不合法音節 =====
+-- ===== 7) Backspace while typing / replacement / invalid syllables =====
 do
     local ime, host = typed({ "ㄨㄛˇ", "ㄉㄜ˙" })
     press(ime, host, "ㄆ"); press(ime, host, "ㄨ")
@@ -246,7 +246,7 @@ do
     check(host.text() == "" and not ime:composing(), "tone with nothing pending ignored")
 end
 
--- ===== 8) 標點與接著打字 =====
+-- ===== 8) punctuation and typing on =====
 do
     local ime, host = typed({ "ㄋㄧˇ", "ㄏㄠˇ" })
     press(ime, host, "，")
@@ -255,7 +255,7 @@ do
     press(ime, host, " ")
     press(ime, host, "，")
     check(host.text() == art:decode(S4) .. "，" and ime.ctx == nil and not ime.selecting, "punct in selecting: converted text committed, ctx cleared: " .. host.text())
-    -- 選字階段繼續打注音:不自動送出,接在句尾重新解碼其餘部分
+    -- typing Zhuyin while selecting: nothing is committed, the rest is decoded again at the end of the sentence
     ime, host = typed(S4)
     press(ime, host, " ")
     local before = host.text()
@@ -266,24 +266,24 @@ do
     local S5 = { S4[1], S4[2], S4[3], S4[4], "ㄋㄧˇ" }
     check(ime.selecting and #ime.syllables == 5, "syllable appended while still selecting")
     check(host.text() == expect_selecting("", art:convert(S5).segments), "rest re-decoded with the new syllable: " .. host.text())
-    -- 退格先退半個音節,不會退到上一個詞
+    -- Backspace first removes the half-typed symbol, never goes back to the previous word
     press(ime, host, "ㄏ")
     ime:backspace(host)
     check(ime.selecting and #ime.pending == 0 and #ime.fixed == 0, "backspace removes the half-typed symbol first")
-    -- 選完全部詞才送出
+    -- the sentence is committed only after all words are selected
     local guard = 0
     while ime.selecting and guard < 20 do guard = guard + 1; ime:arrow(host, 1) end
     check(host.text() == art:decode(S5) and not ime.selecting, "committed only after the last word is confirmed: " .. host.text())
     local last_wid = ime.ctx
     check(last_wid ~= nil, "ctx kept for the next sentence")
-    -- 中途選了一個詞後再打:已確認的詞保留
+    -- after selecting one word in the middle and typing more: confirmed words stay
     ime, host = typed(S4)
     press(ime, host, " ")
     local first = ime.segs[1].text
     ime:choose(host, 1)
     press(ime, host, "ㄋ"); press(ime, host, "ㄧ"); press(ime, host, "ˇ")
     check(ime.selecting and host.text():sub(1, #first) == first and #ime.fixed == 1, "confirmed word kept when typing more: " .. host.text())
-    -- 選字階段打了一半、這時確認完最後一個詞:半個音節留給下一段
+    -- half-typed Zhuyin while selecting, then the last word is confirmed: the half-typed symbol is kept for the next segment
     ime, host = typed(S4)
     press(ime, host, " ")
     press(ime, host, "ㄋ")
@@ -299,12 +299,12 @@ do
     press(ime, host, " ")
     local conv = art:convert({ "ㄋㄧˇ" }, { prev = last_wid })
     check(host.text() == art:decode(S4) .. expect_selecting("", conv.segments), "next conversion uses ctx: " .. host.text())
-    -- 點選別處/換行 = commit
+    -- tap elsewhere / newline = commit
     ime:commit(host)
     check(host.text() == art:decode(S4) .. conv.segments[1].text and not ime.selecting, "commit() while selecting accepts best path")
 end
 
--- ===== 9) 候選列狀態:翻頁、簽章去重 =====
+-- ===== 9) candidate row state: paging, signature dedupe =====
 do
     local ime, host = typed(S4)
     local sig_calls, last = 0, nil
@@ -325,7 +325,7 @@ do
     check(sig_calls == before, "repeated notifications with same state do not change signature")
 end
 
--- ===== 10) 緩衝區上限自動轉換;沒有 replace 的備援 host =====
+-- ===== 10) buffer limit auto-converts; fallback host without replace =====
 do
     local ime, host = newime({ max_syllables = 4 }), new_host()
     for _ = 1, 4 do type_syllable(ime, host, "ㄋㄧˇ") end
@@ -339,7 +339,7 @@ do
     check(host2.text() == host3.text(), "fallback host (no replace) gives same text")
 end
 
--- ===== 10b) 候選列「注音條」:整串顯示、音節以空白分隔,打到一半的直接接在最後;候選格保持空白 =====
+-- ===== 10b) candidate row "strip": whole string, syllables separated by spaces, a half-typed one appended directly; candidate cells stay blank =====
 do
     local ime, host = typed(S6)
     local st = ime:bar_state()
@@ -349,11 +349,11 @@ do
     press(ime, host, "ㄧ")
     check(ime:bar_state().strip:sub(-6) == "ㄋㄧ", "symbols accumulate: " .. ime:bar_state().strip)
     press(ime, host, "ˇ")
-    check(ime:bar_state().strip == table.concat(S6, " ") .. " ㄋㄧˇ", "tone completes the syllable (no underscore)")
+    check(ime:bar_state().strip == table.concat(S6, " ") .. " ㄋㄧˇ", "tone completes the syllable")
     local a = ime:bar_state().signature
     ime:notify()
     check(ime:bar_state().signature == a, "signature stable for the same state")
-    -- 選字階段:注音條 = 還沒確認的注音;確認一個詞後縮短
+    -- selecting: strip = Zhuyin not confirmed yet; it shrinks after a word is confirmed
     press(ime, host, " ")
     local all = ime:bar_state()
     check(all.mode == "selecting" and #all.chips > 0 and all.strip == table.concat(S6, " ") .. " ㄋㄧˇ", "selecting: strip = unconfirmed zhuyin")
@@ -363,7 +363,7 @@ do
     for i = k1 + 1, #S6 do rest[#rest + 1] = S6[i] end
     rest[#rest + 1] = "ㄋㄧˇ"
     check(ime:bar_state().strip == table.concat(rest, " "), "strip shrinks after confirming a word: " .. ime:bar_state().strip)
-    -- 只有打到一半、緩衝區是空的:顯示半個音節,但不能轉換
+    -- only a half-typed symbol with an empty buffer: shown, but cannot be converted
     local ime2, host2 = newime(), new_host()
     press(ime2, host2, "ㄅ")
     local s2 = ime2:bar_state()
@@ -381,7 +381,7 @@ do
     end
 end
 
--- ===== 10b2) 按空格(一聲)完成音節:注音條與簽章都不變 → 候選列完全不重畫 =====
+-- ===== 10b2) Space (first tone) completes a syllable: strip and signature are unchanged -> the candidate row is not redrawn at all =====
 do
     local ime, host = newime(), new_host()
     for _, c in ipairs({ "ㄏ", "ㄠ" }) do press(ime, host, c) end
@@ -393,10 +393,10 @@ do
     check(#ime.syllables == 1 and before.strip == after.strip and before.signature == after.signature, "space (tone 1) leaves the strip unchanged: " .. after.strip)
 end
 
--- ===== 10c) 沒打聲調 = 一聲 =====
+-- ===== 10c) no tone = first tone =====
 do
     local ime, host = newime(), new_host()
-    -- 完整音節後直接打下一個聲母:前一個自動當一聲
+    -- typing the next initial right after a complete syllable: the previous one automatically becomes first tone
     press(ime, host, "ㄏ"); press(ime, host, "ㄠ"); press(ime, host, "ㄋ")
     check(#ime.syllables == 1 and ime.syllables[1] == "ㄏㄠ" and ime:pending_string() == "ㄋ", "ㄏㄠ + ㄋ: first becomes tone 1, new syllable starts")
     press(ime, host, "ㄧ"); press(ime, host, "ˇ")
@@ -405,20 +405,20 @@ do
     press(ime, host, "\n")
     check(host.text() == art:decode({ "ㄏㄠ", "ㄋㄧˇ" }), "decoded as tone 1: " .. host.text())
 
-    -- 韻母之後又打介音/聲母
+    -- a medial / initial typed after a final
     ime, host = newime(), new_host()
     for _, c in ipairs({ "ㄅ", "ㄚ", "ㄅ", "ㄚ" }) do press(ime, host, c) end
     check(table.concat(ime.syllables, ",") == "ㄅㄚ" and ime:pending_string() == "ㄅㄚ", "ㄅㄚ + ㄅ: boundary after a complete syllable")
 
-    -- 只有聲母(ㄅ…)還不是音節:同類取代,不會自動變一聲
+    -- a bare initial (ㄅ ...) is not a syllable yet: a symbol of the same category replaces it, it never becomes first tone automatically
     ime, host = newime(), new_host()
     press(ime, host, "ㄅ"); press(ime, host, "ㄆ")
     check(#ime.syllables == 0 and ime:pending_string() == "ㄆ", "bare ㄅ is not a syllable: ㄆ replaces it")
-    -- ㄓ 這類聲母本身就是音節(知)
+    -- initials such as ㄓ are syllables by themselves (zhi)
     press(ime, host, "ㄓ"); press(ime, host, "ㄕ")
     check(ime.syllables[#ime.syllables] == "ㄓ" and ime:pending_string() == "ㄕ", "ㄓ + ㄕ: ㄓ is a syllable (tone 1)")
 
-    -- 最後一個音節沒打聲調:可以轉換(Convert / Enter / 空格)
+    -- last syllable without a tone: convertible (Convert / Enter / Space)
     ime, host = newime(), new_host()
     press(ime, host, "ㄏ"); press(ime, host, "ㄠ")
     check(ime:bar_state().can_convert and ime:bar_state().strip == "ㄏㄠ", "toneless complete syllable is convertible")
@@ -427,15 +427,15 @@ do
     ime, host = newime(), new_host()
     press(ime, host, "ㄏ"); press(ime, host, "ㄠ"); press(ime, host, "\n")
     check(host.text() == art:decode({ "ㄏㄠ" }) and not ime:composing(), "Enter converts a toneless last syllable: " .. host.text())
-    -- 還不是音節(只有聲母 ㄅ):不能轉換
+    -- not a syllable yet (only the initial ㄅ): cannot be converted
     ime, host = newime(), new_host()
     press(ime, host, "ㄅ")
     check(not ime:bar_state().can_convert and not ime:convert(host), "bare ㄅ not convertible")
 end
 
--- ===== 11) 停頓自動轉換 =====
+-- ===== 11) auto-convert after a pause =====
 do
-    -- 假計時器:手動推進時間
+    -- fake timer: time is advanced by hand
     local now, timers = 0, {}
     local function schedule(fn, secs) local h = { fn = fn, at = now + secs }; timers[#timers + 1] = h; return h end
     local function cancel(h) for i, x in ipairs(timers) do if x == h then table.remove(timers, i); return end end end
@@ -461,7 +461,7 @@ do
     check(ime.selecting and #timers == 0, "converts after the pause")
     check(host.text() == expect_selecting("", art:convert(S4).segments), "auto-converted text: " .. host.text())
 
-    -- 每次輸入都重新計時:連續輸入期間不會轉換
+    -- the timer restarts on every input: no conversion while typing continues
     ime, host = mk(0.6)
     type_syllable(ime, host, S4[1]); advance(0.5)
     type_syllable(ime, host, S4[2]); advance(0.5)
@@ -470,7 +470,7 @@ do
     advance(0.11)
     check(ime.selecting and #ime.syllables == 3, "converts 0.6s after the LAST syllable")
 
-    -- 打到一半(有待輸入符號)不計時,即使停很久
+    -- half typed (symbols pending): no timer, however long the pause
     ime, host = mk(0.6)
     type_syllable(ime, host, S4[1])
     press(ime, host, "ㄉ")
@@ -479,7 +479,7 @@ do
     check(not ime.selecting and host.text() == E(S4[1] .. "ㄉ"), "half-typed syllable is never auto-converted")
     press(ime, host, "ㄜ"); press(ime, host, "˙")
     check(#timers == 1, "timer armed once the syllable completes")
-    -- 沒打聲調但已是完整音節:停頓後當作一聲轉換
+    -- a complete syllable without a tone: converted as first tone after a pause
     ime, host = mk(0.6)
     type_syllable(ime, host, S4[1])
     press(ime, host, "ㄏ"); press(ime, host, "ㄠ")
@@ -487,7 +487,7 @@ do
     advance(0.7)
     check(ime.selecting and ime.syllables[#ime.syllables] == "ㄏㄠ", "pause after a toneless syllable converts it as tone 1")
 
-    -- 退格也會重新計時;退格到空就沒有計時器
+    -- Backspace also restarts the timer; no timer once the buffer is empty
     ime, host = mk(0.6)
     type_syllable(ime, host, S4[1]); type_syllable(ime, host, S4[2])
     advance(0.4)
@@ -500,7 +500,7 @@ do
     type_syllable(ime, host, S4[1]); ime:backspace(host)
     check(#timers == 0 and not ime:composing(), "no timer when buffer emptied")
 
-    -- 關閉(0 / nil):永遠不自動轉換
+    -- off (0 / nil): never converts automatically
     for _, d in ipairs({ 0, false }) do
         ime, host = mk(d)
         for _, x in ipairs(S4) do type_syllable(ime, host, x) end
@@ -508,7 +508,7 @@ do
         check(not ime.selecting and #timers == 0, "auto-convert off: " .. tostring(d))
     end
 
-    -- 手動轉換、Enter、標點、確認:都會取消計時,不會重複轉換
+    -- manual convert, Enter, punctuation, confirm: all cancel the timer, nothing is converted twice
     ime, host = mk(0.6)
     for _, x in ipairs(S4) do type_syllable(ime, host, x) end
     press(ime, host, " ")
@@ -531,7 +531,7 @@ do
     advance(5)
     check(#timers == 0 and not ime.selecting and host.text() == raw_of(S4), "commit (tap elsewhere / close) cancels the timer")
 
-    -- 轉換後繼續打字:先送出再新一串,新一串也會自動轉換,並以前一詞為前文
+    -- typing on after converting: the converted sentence is committed first, then a new string starts, which also auto-converts, with the previous word as context
     ime, host = mk(0.6)
     for _, x in ipairs(S4) do type_syllable(ime, host, x) end
     advance(0.7)
@@ -539,7 +539,7 @@ do
     advance(0.7)
     check(ime.selecting, "second sentence also auto-converts")
 
-    -- delay 可以是函式(設定即時生效)
+    -- the delay may be a function (a setting takes effect at once)
     local d = 0
     ime = newime({ auto_delay = function() return d end, schedule = schedule, cancel = cancel })
     host = new_host(); timers = {}

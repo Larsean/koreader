@@ -1,15 +1,31 @@
 --[[
-zyb.lua — 讀取 .zyb(unigram 詞典 + bigram CSR)並做注音 → 漢字的 Viterbi 解碼。
+zyb.lua - reads a .zyb dictionary (unigram lexicon + bigram CSR) and decodes Zhuyin to
+Chinese text with a Viterbi beam search.
 
-純 LuaJIT(只用 io / string / ffi),不依賴 KOReader,所以能在電腦上用 luajit 直接測,
-也能在 KOReader 裡 require。檔案格式見 src/zhuyin_freq/artifact.py 檔頭。
+Plain LuaJIT (io / string / ffi only). It does not depend on KOReader, so it can be tested
+with luajit on a desktop and also required from inside KOReader.
 
-設計重點(Kobo Forma 只有 512MB RAM):
-  * 不把詞典載進 Lua table。只常駐「音節表」與標頭;其餘全部 seek/read 按需讀取。
-  * bigram 以「前詞的一整列」為單位讀進字串,放進有位元組上限的快取。
-  * 解碼語意要與 Python 的 Artifact.decode 完全一致(含 beam 取捨與平手時的順序)。
+File layout (little endian):
+  header (72 bytes): magic "ZYB1", u32 version, f32 lam, f32 pen, u32 n_syl, n_words, n_keys,
+                     n_entries, n_pairs, then nine u32 section offsets
+  sections:          syl_off, syl_blob, word_off, word_blob,
+                     keys     (10-byte records: u32 seq_off, u32 ent_start, u16 ent_count; sorted by
+                               syllable-id sequence),
+                     seqpool, 
+                     entries  (6 bytes: u32 word_id, u16 q_uni; log10 P_uni = q / 1000 - 9),
+                     bi_rows  (u32 per word, plus one row for the sentence start),
+                     bi_pairs (4 bytes: u24 word_id + u8 q; P_bi = 10 ^ (-q / 32))
+  The score of a word is log10(lam * P_bi + (1 - lam) * P_uni) - pen.
 
-用法:
+Design notes (low-memory e-readers):
+  * The dictionary is never loaded into Lua tables. Only the syllable table and the header stay
+    resident; everything else is read on demand with seek/read.
+  * A bigram row (all followers of one previous word) is read as one string and kept in a cache
+    with a byte limit.
+  * The decoding semantics, including beam pruning and tie-breaking, are identical to the
+    reference Python implementation, so results can be compared sentence by sentence.
+
+Usage:
   local zyb = require("zyb")
   local art = assert(zyb.open("zhuyin-lite.zyb"))
   print(art:decode({"ㄅㄞˋ", "ㄉㄥ"}))
@@ -20,7 +36,7 @@ local ffi = require("ffi")
 local byte, sub, concat = string.byte, string.sub, table.concat
 local floor, log10 = math.floor, math.log10
 
-local MAX_LEN = 11 -- 單一詞條最長音節數(與 Python decoder.MAX_LEN 相同)
+local MAX_LEN = 11 -- longest lexicon entry in syllables (same as the reference decoder)
 local Q_UNI_OFFSET, Q_UNI_SCALE, Q_BI_SCALE = 9.0, 1000.0, 32.0
 local HEADER_SIZE = 72
 local SECTIONS = { "syl_off", "syl_blob", "word_off", "word_blob", "keys", "seqpool", "entries", "bi_rows", "bi_pairs" }
@@ -50,7 +66,7 @@ Artifact.__index = Artifact
 
 local M = {}
 
--- opts.cache_bytes: bigram 列快取上限(預設 1MB)
+-- opts.cache_bytes: byte limit of the bigram row cache (default 1 MB)
 function M.open(path, opts)
     opts = opts or {}
     local fh, err = io.open(path, "rb")
@@ -71,7 +87,7 @@ function M.open(path, opts)
     self.off = off
     self.bos = self.n_words
 
-    -- 音節表(常駐):字串 -> id
+    -- syllable table (resident): string -> id
     fh:seek("set", off.syl_off)
     local so = fh:read((self.n_syl + 1) * 4)
     fh:seek("set", off.syl_blob)
@@ -108,7 +124,7 @@ function Artifact:word(id)
     return self:_read(o.word_blob + a, b - a)
 end
 
--- keys[i] -> 序列 ids 陣列與長度,以及 ent_start / ent_count
+-- keys[i] -> array of syllable ids, its length, and ent_start / ent_count
 function Artifact:_key(i)
     local r = self:_read(self.off.keys + i * 10, 10)
     local seq_off, start, count = u32(r, 1), u32(r, 5), u16(r, 9)
@@ -119,7 +135,8 @@ function Artifact:_key(i)
     return ids, len, start, count
 end
 
--- key 序列(ka,kl)相對 seq(前 m 個)的字典序:-1 / 0 / 1。key 較長且以 seq 為前綴時為 1。
+-- Lexicographic order of the key sequence (ka, kl) against the first m ids of seq: -1 / 0 / 1.
+-- A longer key that has seq as a prefix compares as 1.
 local function cmp(ka, kl, seq, m)
     local n = kl < m and kl or m
     for t = 1, n do
@@ -130,8 +147,9 @@ local function cmp(ka, kl, seq, m)
     return 0
 end
 
--- keys 上的 lower_bound:第一個 >= seq 的 key。
--- 回傳 has_prefix(是否存在以 seq 為前綴的 key)、ent_start、ent_count(僅完全相等時)、lo(下一次搜尋的下界)
+-- lower_bound over keys: the first key >= seq.
+-- Returns has_prefix (whether any key starts with seq), ent_start, ent_count (only on an exact
+-- match) and lo (the lower bound for the next search).
 function Artifact:_find(seq, m, lo)
     local hi = self.n_keys
     lo = lo or 0
@@ -144,7 +162,7 @@ function Artifact:_find(seq, m, lo)
     local ka, kl, start, count = self:_key(lo)
     local c = cmp(ka, kl, seq, m)
     if c == 0 then return true, start, count, lo end
-    -- c > 0:只有「seq 是 key 的前綴」才算存在以 seq 開頭的詞條
+    -- c > 0: an entry starting with seq exists only if seq is a prefix of the key
     if kl > m then
         for t = 1, m do
             if ka[t] ~= seq[t] then return false, nil, nil, lo end
@@ -154,7 +172,8 @@ function Artifact:_find(seq, m, lo)
     return false, nil, nil, lo
 end
 
--- 從音節陣列建出每個起點的候選邊:edges[i] = { {j, word_id, p_uni}, ... }(i 從 1 起,j 為結束位置)
+-- Builds the candidate edges for every start position: edges[i] = { {j, word_id, p_uni}, ... }
+-- (i starts at 1, j is the end position)
 function Artifact:_edges(syllables)
     local n = #syllables
     local ids = {}
@@ -185,14 +204,14 @@ function Artifact:_edges(syllables)
     return edges
 end
 
--- 前詞 prev 的 bigram 列:回傳 (字串, 對數)。每對 4 bytes:u24 word_id + u8 q。
+-- The bigram row of the previous word: returns (string, byte count). 4 bytes per pair: u24 word_id + u8 q.
 function Artifact:_row(prev)
     local c = self.row_cache[prev]
     if c then return c.s, c.n end
     local r = self:_read(self.off.bi_rows + prev * 4, 8)
     local a, b = u32(r, 1), u32(r, 5)
     local s = (b > a) and self:_read(self.off.bi_pairs + a * 4, (b - a) * 4) or ""
-    if #s > self.cache_limit then return s, b - a end -- 太大的列不快取
+    if #s > self.cache_limit then return s, b - a end -- rows that are too large are not cached
     if self.row_cache_bytes + #s > self.cache_limit then
         self.row_cache, self.row_cache_bytes = {}, 0
     end
@@ -201,7 +220,7 @@ function Artifact:_row(prev)
     return s, b - a
 end
 
--- 在列字串中二分搜尋 word_id,回傳 P_bi;找不到回 0
+-- Binary search for word_id in a row string; returns P_bi, or 0 if absent
 local function bigram_p(s, n, w)
     local lo, hi = 0, n - 1
     while lo <= hi do
@@ -219,8 +238,10 @@ local function bigram_p(s, n, w)
     return 0.0
 end
 
--- Viterbi + beam。語意與 Python Artifact.decode 相同。回傳 states(供 decode / candidates 回溯)。
--- opts: beam(預設 32)、lam、pen、prev(前文詞 id;預設句首 BOS,用於確認部分句子後接著解碼)
+-- Viterbi with a beam. Same semantics as the reference decoder. Returns states (used by decode /
+-- candidates to backtrace).
+-- opts: beam (default 32), lam, pen, prev (id of the preceding word; defaults to the sentence start
+-- BOS, used to continue decoding after part of a sentence has been confirmed)
 function Artifact:_viterbi(syllables, opts)
     opts = opts or {}
     local beam = opts.beam or 32
@@ -231,7 +252,8 @@ function Artifact:_viterbi(syllables, opts)
     local edges = self:_edges(syllables)
     local bos = self.bos
 
-    -- states[p](p = 已消耗的音節數 0..n):ws 依插入順序的詞 id;sc/fi/fp 以詞 id 為鍵
+    -- states[p] (p = number of consumed syllables, 0..n): ws = word ids in insertion order;
+-- sc / fi / fp are keyed by word id
     local states = {}
     for p = 0, n do states[p] = { ws = {}, sc = {}, fi = {}, fp = {} } end
     local s0 = states[0]
@@ -244,7 +266,7 @@ function Artifact:_viterbi(syllables, opts)
         if #ws > 0 then
             local order = ws
             if #ws > beam then
-                -- 穩定排序:分數高者優先,平手維持插入順序(與 Python sorted 相同)
+                -- Stable sort: higher score first, ties keep insertion order (like Python's sorted)
                 local pos = {}
                 for k = 1, #ws do pos[ws[k]] = k end
                 order = {}
@@ -283,7 +305,7 @@ function Artifact:_viterbi(syllables, opts)
     return states, n, edges
 end
 
--- 從 states[n] 中的終點詞 w 回溯出整句
+-- Backtraces the whole sentence from the final word w in states[n]
 function Artifact:_backtrace(states, n, w)
     local out, j = {}, n
     while j > 0 do
@@ -296,7 +318,7 @@ function Artifact:_backtrace(states, n, w)
     return concat(res)
 end
 
--- states[p] 中以 p 結尾的詞,依分數由高到低(平手維持插入順序)。回傳詞 id 陣列。
+-- Words in states[p] that end at p, best score first (ties keep insertion order). Returns an array of word ids.
 local function ranked_ends(st)
     local ws, sc, pos = {}, st.sc, {}
     for k = 1, #st.ws do
@@ -310,7 +332,8 @@ local function ranked_ends(st)
     return ws
 end
 
--- 從 states[n] 的終點詞回溯,得到依序的詞段 { i, j, wid, text }(i..j 為涵蓋的音節位置,1 起算)
+-- Backtraces from a final word in states[n] into ordered segments { i, j, wid, text }
+-- (i..j are the covered syllable positions, 1-based)
 function Artifact:_segments(states, n, w)
     local out, j = {}, n
     while j > 0 do
@@ -324,7 +347,7 @@ function Artifact:_segments(states, n, w)
     return res
 end
 
--- 最佳整句(與 Python Artifact.decode 完全相同)
+-- Best whole sentence (identical to the reference decoder)
 function Artifact:decode(syllables, opts)
     local states, n = self:_viterbi(syllables, opts)
     if not states then return "" end
@@ -339,7 +362,8 @@ function Artifact:decode(syllables, opts)
     return self:_backtrace(states, n, best)
 end
 
--- 前 max 名候選整句(字串相同者只留第一個)。候選來自「結尾詞不同」的路徑,第 1 名一定等於 decode()。
+-- The top `max` candidate sentences (duplicates by text keep only the first). Candidates come from
+-- paths with different final words; the first one always equals decode().
 function Artifact:candidates(syllables, max, opts)
     local states, n = self:_viterbi(syllables, opts)
     if not states then return {} end
@@ -356,17 +380,22 @@ function Artifact:candidates(syllables, max, opts)
     return res
 end
 
--- 以前文詞 prev(預設句首)為條件,詞 w 的機率:lam * P_bigram + (1-lam) * P_unigram
+-- Probability of word w given the previous word prev (default: sentence start):
+-- lam * P_bigram + (1 - lam) * P_unigram
 function Artifact:_word_p(prev, w, pu, lam)
     local row, rn = self:_row(prev)
     local pb = (rn > 0) and bigram_p(row, rn, w) or 0.0
     return lam * pb + (1.0 - lam) * pu
 end
 
--- 觸控選字用的候選清單。每項 { text, k, wid }:k = 這個候選吃掉前幾個音節,wid = 它的最後一個詞(當下一次解碼的前文)。
--- 順序:由長到短(k = n .. 1);每個 k 先放「剛好涵蓋前 k 個音節的最佳路徑」,再放詞典裡恰好這 k 個音節的詞。
--- opts: prev、per_k(每個 k 最多幾項,預設 3)、max_items(預設 48)、max_full(整句候選上限,預設 4)
--- 回傳 { items = {...}, full = { 整句候選字串... } }
+-- Prefix candidate list (legacy API, superseded by convert()). Each item is { text, k, wid }:
+-- k = how many leading syllables the candidate consumes, wid = its last word (the context for the
+-- next decode).
+-- Order: long to short (k = n .. 1); for each k, first the best path covering exactly the first k
+-- syllables, then lexicon words with exactly those k syllables.
+-- opts: prev, per_k (max items per k, default 3), max_items (default 48), max_full (max whole-sentence
+-- candidates, default 4)
+-- Returns { items = {...}, full = { whole-sentence candidate strings... } }
 function Artifact:analyze(syllables, opts)
     opts = opts or {}
     local states, n, edges = self:_viterbi(syllables, opts)
@@ -390,7 +419,7 @@ function Artifact:analyze(syllables, opts)
             local ends = ranked_ends(st)
             local added = 0
             if k == n then
-                -- 整句:最佳 + 結尾詞不同的其他整句
+                -- whole sentences: the best one plus others with a different final word
                 for e = 1, #ends do
                     local str = self:_backtrace(states, n, ends[e])
                     if add(str, n, ends[e]) then
@@ -401,7 +430,7 @@ function Artifact:analyze(syllables, opts)
                 end
             else
                 if add(self:_backtrace(states, k, ends[1]), k, ends[1]) then added = 1 end
-                -- 詞典中恰好 k 個音節的詞,依(含前文的)機率排序
+                -- lexicon words with exactly k syllables, ordered by probability (given the context)
                 local words = {}
                 for _, ed in ipairs(edges[1]) do
                     if ed[1] == k then words[#words + 1] = { ed[2], self:_word_p(prev, ed[2], ed[3], lam) } end
@@ -417,11 +446,12 @@ function Artifact:analyze(syllables, opts)
     return { items = items, full = full }
 end
 
--- 逐詞選字用。以前文 opts.prev 為條件,對整串音節做轉換:
---   segments = 最佳路徑拆成的詞段(依序,可能為空表示解不出來)
---   items    = 「第一個詞段」的候選 { text, k, wid }(k = 吃掉幾個音節):
---              第一項是最佳路徑的第一個詞,其後依「音節數由多到少、機率由高到低」排列。
--- opts: prev、per_span(每種長度最多幾項,預設 8)、max_items(預設 40)
+-- Used for word-by-word selection. Converts the whole syllable string given the context opts.prev:
+--   segments = the best path split into words, in order (empty if nothing could be decoded)
+--   items    = candidates { text, k, wid } for the FIRST segment (k = syllables consumed):
+--              the first item is the first word of the best path, followed by the others ordered
+--              by syllable count (descending) and then probability (descending).
+-- opts: prev, per_span (max items per length, default 8), max_items (default 40)
 function Artifact:convert(syllables, opts)
     opts = opts or {}
     local states, n, edges = self:_viterbi(syllables, opts)
@@ -466,8 +496,9 @@ end
 
 local TONE_VARIANTS = { "", "ˊ", "ˇ", "ˋ", "˙" }
 
--- 打到一半(還沒按聲調)時的預覽:base 是不含聲調的音節(例如 "ㄋㄧ"),列出所有聲調下的單字,
--- 依(含前文的)機率排序。每項 { text, k = 0, wid, syl }。
+-- Preview while a syllable is half typed (legacy API, unused by the keyboard): base is a syllable
+-- without tone (e.g. "ㄋㄧ"); lists the single characters under every tone, ordered by probability
+-- (given the context). Each item is { text, k = 0, wid, syl }.
 function Artifact:single_words(base, opts)
     opts = opts or {}
     local lam = opts.lam or self.lam

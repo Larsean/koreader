@@ -1,28 +1,39 @@
 --[[
-zhuyin_ime.lua — 注音輸入狀態機(不依賴 KOReader,可在電腦上用假輸入框測試)。
+zhuyin_ime.lua - Zhuyin input state machine. It does not depend on KOReader and can be tested
+on a desktop with a fake text box.
 
-流程仿電腦輸入法「先打完一整串,再由左至右逐詞確認」,並盡量減少電子紙重繪:
+The flow mimics a desktop IME ("type a whole string first, then confirm word by word from left to
+right") and keeps e-ink redraws to a minimum:
 
-  打字階段(typing)
-    敲聲母/介音/韻母,按聲調鍵或空白(一聲)結束一個音節。不解碼。已輸入的注音串成一整串顯示在候選列
-    最左邊的「注音條」(音節以空白分隔,打到一半的直接接在最後;候選格保持空白,最右邊是「轉換」鍵),
-    不必改動輸入框;需要時可用 inline_echo 同時把原始注音附加到輸入框。
-  轉換(convert)
-    空白(沒有待輸入符號時)或點「轉換」:整串一次解碼,進入選字階段。Enter 則是轉換後直接送出最佳句。
-    也可以設定「停頓自動轉換」:最後一個音節完成後,超過 auto_delay 秒沒有新輸入就自動轉換
-    (打到一半、還有待輸入符號時不會轉換)。
-  選字階段(selecting)
-    輸入框顯示「已確認的詞 + 【目前的詞】 + 其餘最佳路徑」;候選列顯示「目前這個詞」的候選。
-    點候選 = 確認它並跳到下一個詞(之後的部分以它為前文重新解碼);空白或 → = 接受目前的詞並前進;
-    ← 或退格 = 退回上一個詞(已在第一個詞時,退格會回到打字階段);Enter = 接受其餘最佳路徑並送出。
-    最後一個詞確認後自動送出。接著打新的注音符號、輸入標點或點選別處,也會先送出目前的轉換結果。
+  typing
+    Type initial / medial / final symbols; a tone key or Space (first tone) ends a syllable. Nothing
+    is decoded. The typed Zhuyin is shown as one string in the leftmost cell of the candidate row
+    (syllables separated by spaces, a half-typed syllable appended at the end; the candidate cells
+    stay blank and the rightmost one is the Convert button). The text box is left alone; with
+    inline_echo the raw Zhuyin is also appended to it.
+  convert
+    Space (with no pending symbols) or the Convert button decodes the whole string at once and
+    enters the selecting phase. Enter converts and commits the best sentence directly.
+    "Auto-convert after a pause" is also available: once the last syllable is complete and no new
+    input arrives within auto_delay seconds, the string is converted (never while symbols are
+    still pending).
+  selecting
+    The text box shows "confirmed words + [current word] + rest of the best path"; the candidate row
+    shows the candidates for the current word. Tapping a candidate confirms it and moves to the
+    next word (the rest is decoded again with it as context); Space or Right accepts the current
+    word and advances; Left or Backspace goes back one word (Backspace on the first word returns to
+    typing); Enter accepts the best path for the rest and commits.
+    The sentence is committed after the last word is confirmed. Typing further symbols extends the
+    sentence instead of committing; punctuation or tapping elsewhere commits the current result.
 
-重繪:輸入框的每次修改合併成一次 host.replace(n, text);候選列內容沒變時 UI 不重繪(bar_state 供 UI 比對)。
+Redraws: every edit of the text box is merged into one host.replace(n, text); the UI does not redraw
+the candidate row while its content is unchanged (bar_state provides a signature to compare).
 
-host 介面(由 KOReader 端的轉接層提供):
-  host.replace(n, s)  刪除游標前 n 個字,再插入 s(要在一次重繪內完成)
-  host.add(s) / host.del()  備援:沒有 replace 時以逐字操作代替
-UI 介面:ime.on_change(ime) 在狀態改變後呼叫;ime:bar_state() 給候選列。
+host interface (provided by the KOReader adapter):
+  host.replace(n, s)        delete n characters before the cursor, then insert s (one redraw)
+  host.add(s) / host.del()  fallback: character-by-character operations when replace is missing
+UI interface: ime.on_change(ime) is called after every state change; ime:bar_state() feeds the
+candidate row.
 ]]
 
 local M = {}
@@ -41,7 +52,7 @@ local function category(ch)
 end
 M.category = category
 
--- UTF-8 字元陣列
+-- UTF-8 character array
 local function chars_of(s)
     local t = {}
     for c in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do t[#t + 1] = c end
@@ -49,17 +60,17 @@ local function chars_of(s)
 end
 M.chars_of = chars_of
 
-local MARK_L, MARK_R = "【", "】" -- 選字階段標示「目前的詞」
+local MARK_L, MARK_R = "【", "】" -- marks the current word while selecting
 
 local IME = {}
 IME.__index = IME
 
--- opts.art: zyb artifact(必要);opts.show_time: 函式或布林(選字階段在文字後面附 {NNms})
--- opts.inline_echo: 打字階段是否也把原始注音寫進輸入框(數字或函式;預設關,省一次輸入框重排)
--- opts.max_syllables: 緩衝區上限,到了就自動轉換(預設 24);opts.page_size: 候選列一頁幾個(預設 5)
--- opts.auto_delay: 停頓幾秒後自動轉換(數字或函式;nil 或 0 = 關閉)
--- opts.schedule(fn, secs) → handle / opts.cancel(handle): 計時器(KOReader 端用 UIManager:scheduleIn / unschedule)
--- opts.clock(毫秒的牆上時間)/ opts.logger
+-- opts.art: zyb artifact (required); opts.show_time: function or boolean (append {NNms} after the text while selecting)
+-- opts.inline_echo: also write the raw Zhuyin into the text box while typing (number or function; off by default to save a text box relayout)
+-- opts.max_syllables: buffer limit, converts automatically when reached (default 24); opts.page_size: candidates per page (default 5)
+-- opts.auto_delay: seconds of pause before converting automatically (number or function; nil or 0 = off)
+-- opts.schedule(fn, secs) -> handle / opts.cancel(handle): timer (the KOReader side uses UIManager:scheduleIn / unschedule)
+-- opts.clock (wall-clock milliseconds) / opts.logger
 function M.new(opts)
     local self = setmetatable({}, IME)
     self.art = assert(opts.art, "art required")
@@ -87,22 +98,22 @@ function IME:notify()
     if self.on_change then self.on_change(self) end
 end
 
--- 清空組字狀態(保留前文 ctx)。不動輸入框。
+-- Clears the composing state (keeps the context word ctx). Does not touch the text box.
 function IME:reset()
     self:cancel_timer()
-    self.syllables = {} -- 緩衝區:已完成的音節,例如 "ㄨㄛˇ"
-    self.pending = {} -- 尚未結束的音節:依輸入順序的符號
+    self.syllables = {} -- buffer: completed syllables, e.g. "ㄨㄛˇ"
+    self.pending = {} -- syllable not finished yet: symbols in the order typed
     self.selecting = false
-    self.fixed = {} -- 選字階段已確認的詞 { text, k, wid }
-    self.consumed = 0 -- 已確認的詞吃掉的音節數
-    self.segs = {} -- 其餘音節的最佳路徑詞段 { i, j, text, wid }(相對於其餘音節)
+    self.fixed = {} -- words confirmed while selecting { text, k, wid }
+    self.consumed = 0 -- number of syllables consumed by the confirmed words
+    self.segs = {} -- best-path segments of the remaining syllables { i, j, text, wid } (relative to the remaining syllables)
     self.items, self.page = {}, 0
-    self.stage = {} -- 目前由輸入法寫在輸入框裡的字元
+    self.stage = {} -- characters currently written into the text box by the IME
     self.last_ms = 0
     self:notify()
 end
 
--- 清空全部狀態(含前文),不動輸入框(用於整行被刪除、清空等外部操作)
+-- Clears all state (including the context), without touching the text box (for external operations such as deleting the whole line)
 function IME:clear()
     self.ctx = nil
     self:reset()
@@ -112,18 +123,20 @@ function IME:composing()
     return #self.syllables > 0 or #self.pending > 0
 end
 
--- 把 pending 依 聲母/介音/韻母 排成標準順序
+-- Arranges pending in the standard order: initial / medial / final
 function IME:pending_string(with_tone)
     local slot = {}
     for _, ch in ipairs(self.pending) do slot[category(ch)] = ch end
     return (slot[1] or "") .. (slot[2] or "") .. (slot[3] or "") .. (with_tone or "")
 end
 
--- 單獨一個聲母只有這幾個是真的音節(知、吃、詩、日、資、雌、思);詞典裡的 ㄅ、ㄆ… 是符號本身,不能自動當作一聲
+-- Only these initials are real syllables on their own (zhi, chi, shi, ri, zi, ci, si).
+-- The bare ㄅ, ㄆ ... in the dictionary are the symbols themselves and must not be taken
+-- as first tone automatically.
 local STANDALONE_INITIAL = { ["ㄓ"] = true, ["ㄔ"] = true, ["ㄕ"] = true, ["ㄖ"] = true,
     ["ㄗ"] = true, ["ㄘ"] = true, ["ㄙ"] = true }
 
--- 沒打聲調的組合是否「確定是完整音節」(可以當作一聲,不必等聲調鍵)
+-- Whether the pending symbols without a tone are certainly a complete syllable (can be taken as first tone without waiting for a tone key)
 function IME:pending_valid()
     if #self.pending == 0 or not self.art.syl[self:pending_string("")] then return false end
     if #self.pending == 1 and category(self.pending[1]) == 1 then
@@ -144,7 +157,7 @@ function IME:prev_ctx()
     return self.ctx
 end
 
--- ===== 輸入框內容 =====
+-- ===== text box content =====
 
 function IME:fixed_text()
     local t = {}
@@ -152,12 +165,12 @@ function IME:fixed_text()
     return table.concat(t)
 end
 
--- 原始注音(打字階段的內容)
+-- Raw Zhuyin (the content of the typing phase)
 function IME:raw_text()
     return table.concat(self.syllables) .. self:pending_string()
 end
 
--- 目前輸入框應顯示的完整組字文字
+-- The complete composing text the text box should show now
 function IME:display_text()
     if not self.selecting then
         return truthy(self.inline_echo) and self:raw_text() or ""
@@ -174,7 +187,7 @@ function IME:display_text()
     return table.concat(t)
 end
 
--- 把輸入框內容換成 text:只改與舊內容不同的尾端,而且合併成一次 host.replace
+-- Replaces the text box content with text: only the tail that differs is changed, merged into one host.replace
 function IME:write(host, text)
     local new = chars_of(text)
     local old = self.stage
@@ -199,21 +212,21 @@ function IME:write(host, text)
     self.stage = new
 end
 
--- ===== 停頓自動轉換 =====
+-- ===== auto-convert after a pause =====
 
 function IME:cancel_timer()
     if self.timer and self.cancel then self.cancel(self.timer) end
     self.timer, self.timer_host = nil, nil
 end
 
--- 每次輸入內容改變後重新計時。只有「打字階段、緩衝區有音節、沒有待輸入符號」才計時。
+-- Restarts the timer after every input change. It runs only while typing, with syllables in the buffer (or a complete toneless syllable pending).
 function IME:arm_timer(host)
     self:cancel_timer()
     local d = truthy(self.auto_delay)
     if not d or d <= 0 or not self.schedule then return end
     if self.selecting then return end
     if #self.pending > 0 then
-        if not self:pending_valid() then return end -- 打到一半、還不是音節:不轉換
+        if not self:pending_valid() then return end -- half typed and not a syllable yet: do not convert
     elseif #self.syllables == 0 then
         return
     end
@@ -235,13 +248,13 @@ end
 
 function IME:render(host)
     self:write(host, self:display_text())
-    self:arm_timer(host) -- 選字階段會在這裡取消計時
+    self:arm_timer(host) -- the timer is cancelled here while selecting
     self:notify()
 end
 
--- ===== 轉換與選字 =====
+-- ===== convert and select =====
 
--- 對「其餘音節」做解碼,更新 segs 與候選。
+-- Decodes the remaining syllables and updates segs and the candidates.
 function IME:analyze_rest()
     local rest = self:rest_syllables()
     local t0 = self.clock()
@@ -251,7 +264,7 @@ function IME:analyze_rest()
         self.segs, self.items = res.segments, res.items
     else
         if not ok and self.logger then self.logger.warn("zhuyin: convert failed:", res) end
-        -- 解不出來:把其餘音節原樣當成一個詞
+        -- nothing decodable: take the remaining syllables as one word as they are
         local raw = table.concat(rest)
         self.segs = { { i = 1, j = #rest, text = raw, wid = nil } }
         self.items = { { text = raw, k = #rest, wid = nil } }
@@ -263,8 +276,8 @@ function IME:analyze_rest()
     end
 end
 
--- 進入選字階段。待輸入符號若剛好是合法音節(一聲)就先補上;否則拒絕轉換。
--- no_render:呼叫端接著要立刻 finish 時,不必先畫出選字畫面(省一次重繪)。
+-- Enters the selecting phase. Pending symbols that form a valid syllable (first tone) are added first; otherwise conversion is refused.
+-- no_render: when the caller calls finish right away, the selecting screen need not be drawn first (saves one redraw).
 function IME:convert(host, no_render)
     if #self.pending > 0 then
         if not self:pending_valid() then return false end
@@ -280,7 +293,7 @@ function IME:convert(host, no_render)
     return true
 end
 
--- 接受目前所有結果並送出(已確認的詞 + 其餘最佳路徑),保留最後一個詞當前文
+-- Accepts everything and commits it (confirmed words + the best path for the rest), keeping the last word as context
 function IME:finish(host, keep_pending)
     local pend = keep_pending and self.pending or nil
     local t = { self:fixed_text() }
@@ -291,11 +304,11 @@ function IME:finish(host, keep_pending)
     self:write(host, table.concat(t))
     self:reset()
     self.ctx = last_wid
-    if pend then self.pending = pend end -- 選字期間已經打了一半的注音:留給下一段輸入
+    if pend then self.pending = pend end -- half-typed Zhuyin from the selecting phase: kept for the next input
     self:notify()
 end
 
--- 確認一個詞(item = { text, k, wid })並前進
+-- Confirms a word (item = { text, k, wid }) and advances
 function IME:take(host, item)
     self.fixed[#self.fixed + 1] = { text = item.text, k = item.k, wid = item.wid }
     self.consumed = self.consumed + item.k
@@ -308,21 +321,21 @@ function IME:take(host, item)
     return true
 end
 
--- 接受「目前的詞」(最佳路徑的第一個詞)並前進
+-- Accepts the current word (the first word of the best path) and advances
 function IME:advance(host)
     local seg = self.segs[1]
     if not self.selecting or not seg then return false end
     return self:take(host, { text = seg.text, k = seg.j, wid = seg.wid })
 end
 
--- 點選候選列第 index 個候選
+-- Taps candidate number index on the candidate row
 function IME:choose(host, index)
     local item = self.selecting and self.items[index]
     if not item then return false end
     return self:take(host, item)
 end
 
--- 退回上一個詞;已在第一個詞時回到打字階段
+-- Goes back one word; on the first word returns to the typing phase
 function IME:back(host)
     if not self.selecting then return false end
     local f = table.remove(self.fixed)
@@ -337,9 +350,9 @@ function IME:back(host)
     return true
 end
 
--- ===== 一般按鍵 =====
+-- ===== ordinary keys =====
 
--- 把 pending 當作一個音節加入緩衝區。選字階段中就連同其餘音節重新解碼(不送出任何東西)。
+-- Adds pending as one syllable to the buffer. While selecting, the remaining syllables are decoded again together with it (nothing is committed).
 function IME:add_syllable(syl)
     if not self.art.syl[syl] then return false end
     self.syllables[#self.syllables + 1] = syl
@@ -348,10 +361,10 @@ function IME:add_syllable(syl)
     return true
 end
 
--- quiet = 不重繪(呼叫端接著還要改 pending,合併成一次重繪)
+-- quiet = do not redraw (the caller still changes pending and merges everything into one redraw)
 function IME:push_syllable(host, tone, quiet)
     local syl = self:pending_string(tone)
-    if not self.art.syl[syl] then return true end -- 不是合法音節:忽略這次按鍵,留著讓使用者修正
+    if not self.art.syl[syl] then return true end -- not a valid syllable: ignore this key press and leave it for the user to correct
     if self.selecting and #self.syllables >= self.max_syllables then return true end
     self:add_syllable(syl)
     if quiet then return true end
@@ -363,18 +376,18 @@ function IME:push_syllable(host, tone, quiet)
     return true
 end
 
--- 打字階段結束但不轉換:把原始注音留在輸入框
+-- End of the typing phase without converting: leave the raw Zhuyin in the text box
 function IME:commit_raw(host)
     self.ctx = nil
     if self:composing() then
-        self:write(host, self:raw_text()) -- 確認時才把原始注音放進輸入框
+        self:write(host, self:raw_text()) -- the raw Zhuyin is put into the text box only on confirmation
         self:reset()
     else
         self:notify()
     end
 end
 
--- 外部要求「確認目前內容」(點選別處、換行、關閉鍵盤等)
+-- The outside asks to confirm the current content (tap elsewhere, newline, closing the keyboard, ...)
 function IME:commit(host)
     if self.selecting then
         self:finish(host)
@@ -384,17 +397,17 @@ function IME:commit(host)
 end
 IME.separate = IME.commit
 
--- 處理一個輸入字元。回傳 true 表示已處理;false 表示呼叫端應原樣交給輸入框。
+-- Handles one input character. Returns true if handled; false if the caller should pass it to the text box unchanged.
 function IME:key(host, ch)
     local cat = category(ch)
     if self.selecting then
-        -- 選字階段繼續打字:接在句尾、重新解碼其餘部分,不會自動送出已轉換的結果
+        -- typing while selecting: append to the end of the sentence and decode the rest again, without committing the converted result
         if cat == 4 then
             if #self.pending == 0 then return true end
             return self:push_syllable(host, ch)
         end
         if ch == " " then
-            if #self.pending > 0 then return self:push_syllable(host, "") end -- 一聲
+            if #self.pending > 0 then return self:push_syllable(host, "") end -- first tone
             return self:advance(host)
         end
         if ch == "\n" then
@@ -412,7 +425,7 @@ function IME:key(host, ch)
         local maxcat = 0
         for _, p in ipairs(self.pending) do maxcat = math.max(maxcat, category(p)) end
         if cat <= maxcat and self:pending_valid() then
-            -- 沒有輸入聲調的組合視為一聲,這個符號開始下一個音節
+            -- a toneless complete syllable counts as first tone; this symbol starts the next syllable
             if self.selecting and #self.syllables >= self.max_syllables then return true end
             local full = not self.selecting and #self.syllables + 1 >= self.max_syllables
             self:push_syllable(host, "", true)
@@ -421,7 +434,7 @@ function IME:key(host, ch)
             self:render(host)
             return true
         end
-        -- 同類符號取代舊的(與 libchewing 相同)
+        -- a symbol of the same category replaces the old one (same as libchewing)
         for i = #self.pending, 1, -1 do
             if category(self.pending[i]) == cat then table.remove(self.pending, i) end
         end
@@ -429,33 +442,33 @@ function IME:key(host, ch)
         self:render(host)
         return true
     elseif cat == 4 then
-        if #self.pending == 0 then return true end -- 沒有符號就按聲調:忽略
+        if #self.pending == 0 then return true end -- a tone key without symbols: ignore
         return self:push_syllable(host, ch)
     elseif ch == " " then
-        if #self.pending > 0 then return self:push_syllable(host, "") end -- 一聲
+        if #self.pending > 0 then return self:push_syllable(host, "") end -- first tone
         if #self.syllables > 0 then self:convert(host); return true end
         self.ctx = nil
         return false
     elseif ch == "\n" then
         if (#self.pending == 0 and #self.syllables > 0) or self:pending_valid() then
             self:convert(host, true)
-            self:finish(host) -- 轉換後直接送出最佳句(只重繪一次)
+            self:finish(host) -- commit the best sentence right after converting (one redraw only)
             return true
         end
         if self:composing() then self:commit_raw(host); return true end
         self.ctx = nil
         return false
     else
-        -- 其他字元(標點、數字、英文):先把已輸入的原樣確認,再原樣輸入
+        -- other characters (punctuation, digits, letters): confirm what was typed as it is, then type the character as it is
         self:commit_raw(host)
         return false
     end
 end
 
--- 退格。回傳 true 表示已處理;false 表示呼叫端應刪一個輸入框字元。
+-- Backspace. Returns true if handled; false if the caller should delete one character of the text box.
 function IME:backspace(host)
     if self.selecting then
-        if #self.pending > 0 then -- 選字期間打了一半的注音:先退這個
+        if #self.pending > 0 then -- half-typed Zhuyin while selecting: remove that first
             table.remove(self.pending)
             self:render(host)
             return true
@@ -479,8 +492,8 @@ function IME:backspace(host)
     return true
 end
 
--- 方向鍵。選字階段:→ 接受目前的詞並前進,← 退回上一個詞。
--- 其他情況先把已輸入的內容確認,回傳 false 讓呼叫端照常移動游標。
+-- Arrow keys. Selecting: Right accepts the current word and advances, Left goes back one word.
+-- Otherwise the typed content is confirmed first and false is returned so the caller moves the cursor as usual.
 function IME:arrow(host, dir)
     if self.selecting then
         if dir > 0 then self:advance(host) else self:back_one(host) end
@@ -490,13 +503,13 @@ function IME:arrow(host, dir)
     return false
 end
 
--- ← 在第一個詞時不要跳出選字階段(避免誤觸),其餘同 back()
+-- Left on the first word does not leave the selecting phase (avoids accidental taps); otherwise same as back()
 function IME:back_one(host)
     if #self.fixed == 0 then return false end
     return self:back(host)
 end
 
--- ===== 候選列(觸控)=====
+-- ===== candidate row (touch) =====
 
 function IME:page_items()
     local res = {}
@@ -526,8 +539,8 @@ function IME:page_prev()
     return true
 end
 
--- 注音條文字:音節以空白分隔;打到一半的音節直接接在最後(不加標記:按聲調鍵或空格完成音節時,
--- 文字不變,這一格就不必重畫)
+-- Text of the Zhuyin strip: syllables separated by spaces; a half-typed syllable is appended directly (no marker: when a tone key or Space completes a syllable,
+-- the text does not change, so this cell need not be redrawn)
 function IME:strip_text(from)
     local parts = {}
     for i = from or 1, #self.syllables do parts[#parts + 1] = self.syllables[i] end
@@ -535,10 +548,10 @@ function IME:strip_text(from)
     return table.concat(parts, " ")
 end
 
--- 給 UI 的候選列狀態。內容相同就不需要重繪:UI 以 signature 比對。
---   idle      :全部空白
---   typing    :strip = 已輸入的注音(整串),chips 為空(候選格保持空白),can_convert = 可以轉換
---   selecting :strip = 還沒確認的注音(對照目前的詞),chips = 目前這個詞的候選(index 供 choose)
+-- State of the candidate row for the UI. If the content is the same nothing needs to be redrawn: the UI compares signature.
+--   idle      : everything blank
+--   typing    : strip = the typed Zhuyin (whole string), chips empty (candidate cells stay blank), can_convert = conversion possible
+--   selecting : strip = Zhuyin not confirmed yet (to compare with the current word), chips = candidates of the current word (index for choose)
 function IME:bar_state()
     local st = { mode = "idle", strip = "", chips = {}, has_prev = false, has_next = false, can_convert = false }
     if self.selecting then

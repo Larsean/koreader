@@ -1,24 +1,37 @@
 --[[--
-KOReader 注音鍵盤(標準大千排列),支援觸控選字與整句轉換。
+KOReader Zhuyin keyboard (standard Dachen layout) with touch candidate selection and whole-sentence conversion.
 
-版面(由上而下):
-  候選列   [‹] [ 注音條 ] [候選1] [候選2] [候選3] [候選4] [候選5] [›]
-           注音條:打字時 = 已輸入的整串注音(音節以空白分隔,打到一半的直接接在最後);選字時 = 還沒確認的注音
-           候選格:選字時顯示目前這個詞的候選,觸控確認;打字時空白,最右一格是「轉換」
-  注音四列 大千排列;每個注音鍵右上角的小字是「往上滑」可輸入的數字/標點
-  最下列   ⌥符號  🌐切換  ，  。  空格(一聲)  ←  →  退格  Enter
+Layout (top to bottom):
+  candidate row  [<] [ Zhuyin strip ] [cand 1] [cand 2] [cand 3] [cand 4] [cand 5] [>]
+                 strip:      while typing = the whole typed Zhuyin (syllables separated by spaces, a
+                             half-typed syllable appended at the end); while selecting = the Zhuyin
+                             not confirmed yet
+                 candidates: while selecting, the candidates of the current word, confirmed by touch;
+                             blank while typing, where the rightmost cell is "Convert"
+  Zhuyin rows    Dachen layout; the small label at the top right of each key is what a swipe up types
+                 (digit / punctuation)
+  bottom row     symbols  globe  ,  .  Space (first tone)  Left  Right  Backspace  Enter
 
-操作(先打完一整串,再由左至右逐詞確認;盡量少重繪電子紙):
-  * 打字階段:敲聲母/介音/韻母,按聲調鍵(ˇ ˋ ˊ ˙)或空格(一聲)結束一個音節。不解碼;
-    已輸入的注音串成一整串顯示在候選列最左邊的「注音條」(音節以空白分隔,打到一半的直接接在最後),
-    候選格保持空白、最右邊是「轉換」;輸入框不動(設定裡可改成同時回顯)。
-  * 轉換:停頓約 0.6 秒自動轉換(設定可改或關閉;打到一半不會轉),或空格(沒有待輸入符號時)、點「轉換」→ 整串一次轉成句子,用【】標出目前的詞;
-    候選列顯示「這個詞」的候選。Enter = 轉換後直接送出最佳句。
-  * 選字階段:點候選 = 確認並跳到下一個詞;空格或 → = 接受目前的詞;← 或退格 = 退回上一個詞
-    (已在第一個詞時,退格回到打字階段);最後一個詞確認後自動送出。Enter = 接受其餘最佳路徑並送出。
-  * 打字階段按退格:先刪待輸入符號,再刪整個音節;←/→ 會先確認再移動游標。
+Operation (type a whole string first, then confirm word by word from left to right; e-ink redraws
+are kept to a minimum):
+  * Typing: type initial / medial / final symbols; a tone key (ˇ ˋ ˊ ˙) or Space (first tone) ends a
+    syllable. Nothing is decoded. The typed Zhuyin is shown as one string in the strip at the left of
+    the candidate row, the candidate cells stay blank and the rightmost one is "Convert". The text box
+    is not touched (a setting can echo the typed Zhuyin there as well).
+  * Converting: after a pause of about 0.6 s (configurable or off; never while a syllable is half
+    typed), or with Space (when no symbols are pending), or with the Convert button, the whole string
+    is converted into a sentence at once and the current word is marked with 【 】. The candidate
+    row shows the candidates for that word. Enter converts and commits the
+    best sentence directly.
+  * Selecting: tap a candidate to confirm it and jump to the next word; Space or Right accepts the
+    current word; Left or Backspace goes back one word (on the first word, Backspace returns to
+    typing); the sentence is committed after the last word is confirmed. Enter accepts the best path
+    for the rest and commits.
+  * Backspace while typing removes pending symbols first, then whole syllables; Left / Right confirm
+    first and then move the cursor.
 
-由 zhuyin.koplugin 的 main.lua 註冊成鍵盤配置;詞典 zhuyin-lite.zyb 放在 <KOReader 資料夾>/zhuyin/(見 README.md)。
+The plugin's main.lua registers this module as a keyboard layout; the dictionary zhuyin-lite.zyb goes
+into <KOReader data directory>/zhuyin/ (see README.md).
 --]]--
 
 local logger = require("logger")
@@ -26,7 +39,7 @@ local util = require("util")
 local _ = require("gettext")
 local VirtualKeyboard = require("ui/widget/virtualkeyboard")
 
--- 沿用內建英文鍵盤的特殊鍵(退格、符號、地球、方向、Enter),避免寫死私有圖示字元
+-- Reuse the special keys of the built-in English keyboard (backspace, symbols, globe, arrows, Enter) instead of hard-coding private icon characters
 local en = dofile("frontend/ui/data/keyboardlayouts/en_keyboard.lua")
 local en_backspace = en.keys[4][#en.keys[4]]
 local en_sym = en.keys[5][1]
@@ -38,29 +51,29 @@ local en_enter = en.keys[5][7]
 local zyb = require("zyb")
 local ZI = require("zhuyin_ime")
 
--- 這個外掛的資料夾(benchmark 用的 bench_cases.tsv 放在這裡)
+-- Folder of this plugin (bench_cases.tsv for the benchmark lives here)
 local PLUGIN_DIR = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]*$") or "."
 
 local SETTING_NAME = "keyboard_chinese_zhuyin_settings"
 local settings = G_reader_settings:readSetting(SETTING_NAME, { show_time = false, key_highlight = false, auto_delay = 0.6, inline_echo = false })
 
-local PAGE = 5 -- 候選列一頁幾個
+local PAGE = 5 -- candidates per page
 
--- 停頓自動轉換的秒數;0 = 關閉。舊版設定檔沒有這個欄位時用預設 0.6 秒。
+-- Seconds of pause before converting automatically; 0 = off. Settings written by older versions have no such field and get the default 0.6 s.
 local function get_auto_delay()
     local d = settings.auto_delay
     if d == nil then return 0.6 end
     return tonumber(d) or 0
 end
 
--- 標準大千:位置 -> 注音符號(與 keymap.py 的 _ROWS 相同;test_layout.lua 會驗證)
+-- Standard Dachen: position -> Zhuyin symbol (same as the reference key map; test_layout.lua verifies it)
 local DACHEN = {
     { "ㄅ", "ㄉ", "ˇ", "ˋ", "ㄓ", "ˊ", "˙", "ㄚ", "ㄞ", "ㄢ", "ㄦ" }, -- 1234567890-
     { "ㄆ", "ㄊ", "ㄍ", "ㄐ", "ㄔ", "ㄗ", "ㄧ", "ㄛ", "ㄟ", "ㄣ" }, -- qwertyuiop
     { "ㄇ", "ㄋ", "ㄎ", "ㄑ", "ㄕ", "ㄘ", "ㄨ", "ㄜ", "ㄠ", "ㄤ" }, -- asdfghjkl;
     { "ㄈ", "ㄌ", "ㄏ", "ㄒ", "ㄖ", "ㄙ", "ㄩ", "ㄝ", "ㄡ", "ㄥ" }, -- zxcvbnm,./
 }
--- 符號:往上滑,或按 ⌥ 切到符號層
+-- Symbols: swipe up, or switch to the symbol layer with the symbol key
 local SYMBOLS = {
     { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-" },
     { "，", "。", "、", "？", "！", "：", "；", "…", "～", "·" },
@@ -68,8 +81,8 @@ local SYMBOLS = {
     { "@", "#", "%", "&", "+", "=", "/", "*", "_", "$" },
 }
 
--- KOReader 以第一列的鍵數當寬度單位,每列的寬度權重總和必須等於它。
--- 這裡把每列的相對權重換算成 KEYS[i][j].width。
+-- KOReader uses the key count of the first row as the width unit; the width weights of every row must sum to it.
+-- Here the relative weights of each row are converted into KEYS[i][j].width.
 local function finalize_row(row, weights, units)
     local sum = 0
     for _, w in ipairs(weights) do sum = sum + w end
@@ -77,35 +90,35 @@ local function finalize_row(row, weights, units)
     return row
 end
 
-local BAR_KEYS = PAGE + 3 -- ‹ + 注音條 + 5 個候選 + ›
-local STRIP = 2 -- 注音條是第 2 個鍵;候選是第 3 ~ 7 個;› 是第 8 個
-local STRIP_SCALE = 0.7 -- 注音條字級 = 候選字級 × 0.7(候選字大小不變)
-local STRIP_MAX_CHARS = 22 -- 注音條最多顯示幾個字元(超過時保留與目前操作最相關的一端)
+local BAR_KEYS = PAGE + 3 -- [<] + strip + 5 candidates + [>]
+local STRIP = 2 -- the strip is key 2; candidates are keys 3 to 7; [>] is key 8
+local STRIP_SCALE = 0.7 -- strip font size = candidate font size x 0.7 (the candidate font size is unchanged)
+local STRIP_MAX_CHARS = 22 -- most characters shown in the strip (when longer, keep the end most relevant to the current action)
 
 local function build_keys()
     local keys = {}
-    -- 第 1 列:候選列 = ‹ + 注音條 + 5 個候選 + ›。鍵面文字與點擊動作在執行時由 bind()/update_bar() 更新。
+    -- Row 1: candidate row = [<] + strip + 5 candidates + [>]. Key labels and tap actions are updated at run time by bind() / update_bar().
     local bar, bar_w = {}, {}
     bar[1], bar_w[1] = { "‹", "‹", "‹", "‹", bold = true }, 0.6
-    bar[STRIP], bar_w[STRIP] = { " ", " ", " ", " " }, 3.4 -- 注音條:較寬,不粗體
+    bar[STRIP], bar_w[STRIP] = { " ", " ", " ", " " }, 3.4 -- strip: wider, not bold
     for i = 1, PAGE do
         bar[STRIP + i], bar_w[STRIP + i] = { " ", " ", " ", " ", bold = true }, 1.4
     end
     bar[BAR_KEYS], bar_w[BAR_KEYS] = { "›", "›", "›", "›", bold = true }, 0.6
     keys[1] = finalize_row(bar, bar_w, BAR_KEYS)
-    -- 第 2~5 列:大千注音
+    -- Rows 2-5: Dachen Zhuyin
     for r = 1, 4 do
         local row, w = {}, {}
         for c = 1, #DACHEN[r] do
             local z, s = DACHEN[r][c], SYMBOLS[r][c]
-            -- 欄位順序同內建鍵盤:{ Shift+一般, 一般, Shift+符號, 符號 };一般層的小字 + 往上滑 = 符號
+            -- Column order as in the built-in keyboards: { Shift + normal, normal, Shift + symbol, symbol }; the small label of the normal layer + swipe up = symbol
             local normal = { z, alt_label = s, north = s }
             row[c] = { normal, normal, s, s }
             w[c] = 1.0
         end
         keys[1 + r] = finalize_row(row, w, BAR_KEYS)
     end
-    -- 第 6 列:功能列
+    -- Row 6: function row
     local space = { " ", alt_label = "一聲" }
     local bottom = {
         en_sym,
@@ -123,19 +136,19 @@ local function build_keys()
 end
 
 local keyboard = {
-    min_layer = 2, -- 沒有 Shift:只用「一般」與「符號」兩層
+    min_layer = 2, -- no Shift: only the "normal" and "symbol" layers are used
     max_layer = 4,
     shiftmode_keys = {},
     symbolmode_keys = en.symbolmode_keys,
     utf8mode_keys = en.utf8mode_keys,
     keys = build_keys(),
-    dachen = DACHEN, -- 供 test_layout.lua 驗證
+    dachen = DACHEN, -- for test_layout.lua to verify
     bar_row = 1,
 }
 
--- ===== 輸入法(延遲建立,詞典缺檔時不影響鍵盤載入)=====
+-- ===== IME (created lazily so that a missing dictionary does not prevent the keyboard from loading) =====
 local ime, ime_failed
-local bar = { kb = nil, keys = nil, sig = nil } -- 目前綁定的 VirtualKeyboard、其候選列按鍵、上次畫出的狀態簽章
+local bar = { kb = nil, keys = nil, sig = nil } -- the VirtualKeyboard currently bound, the keys of its candidate row, and the signature of the state last drawn
 
 local function get_artifact_path()
     if settings.artifact and settings.artifact ~= "" then return settings.artifact end
@@ -143,7 +156,7 @@ local function get_artifact_path()
     return DataStorage:getDataDir() .. "/zhuyin/zhuyin-lite.zyb"
 end
 
-local update_bar -- 先宣告,get_ime 要用
+local update_bar -- declared first; get_ime needs it
 
 local function get_ime()
     if ime then return ime end
@@ -168,7 +181,7 @@ local function get_ime()
         inline_echo = function() return settings.inline_echo end,
         schedule = function(fn, secs)
             require("ui/uimanager"):scheduleIn(secs, fn)
-            return fn -- UIManager 以函式本身辨識排程,取消時要用同一個函式
+            return fn -- UIManager identifies a scheduled call by the function itself, so cancel needs the same function
         end,
         cancel = function(fn) require("ui/uimanager"):unschedule(fn) end,
         clock = function() return require("ui/time").to_ms(require("ui/time").now()) end,
@@ -176,8 +189,8 @@ local function get_ime()
     return ime
 end
 
--- 輸入框轉接。replace(n, s) 在「一次」版面重算內完成「刪 n 個字再插入 s」,
--- 取代逐字 delChar/addChars(每次都會重排文字並要求重繪)。
+-- Text box adapter. replace(n, s) deletes n characters and inserts s within ONE layout pass,
+-- instead of character-by-character delChar / addChars (each of which relays the text out and requests a redraw).
 local function host_for(inputbox)
     local function raw(name, ...)
         local f = inputbox[name]
@@ -219,14 +232,14 @@ local function host_for(inputbox)
     }
 end
 
--- ===== 候選列(觸控)=====
+-- ===== candidate row (touch) =====
 
--- 換掉一個按鍵的文字(字太長時縮小字級,與 VirtualKey 的做法相同)
--- align_left:文字從鍵的最左邊開始排(不置中),內容增加時只往右長,左邊不動,電子紙上不會因為置中位置改變而留下殘影
+-- Replaces the text of one key (shrinks the font when the text is too long, as VirtualKey does)
+-- align_left: lay the text out from the left edge of the key (not centered) so it only grows to the right and the left side does not move; on e-ink a centered text would shift and leave ghosting
 local function set_label(vk, text, bold, scale, align_left)
     local cc = vk[1] and vk[1][1]
     if not cc then return false end
-    if vk.label == text then return false end -- 文字沒變:不動、也不需要重繪
+    if vk.label == text then return false end -- text unchanged: leave it alone, no redraw needed
     local TextWidget = require("ui/widget/textwidget")
     local Font = require("ui/font")
     local Size = require("ui/size")
@@ -260,14 +273,14 @@ local function set_label(vk, text, bold, scale, align_left)
     return true
 end
 
--- 只重繪「文字有變的按鍵」(取它們的外接矩形),不是整排。電子紙每次更新都很貴,範圍越小越快。
+-- Redraws only the keys whose text changed (the bounding rectangle of them), not the whole row. Every e-ink update is expensive; the smaller the region the faster.
 local function refresh_keys(changed)
     local kb = bar.kb
     if not kb or #changed == 0 then return end
     local x1, y1, x2, y2
     for _, vk in ipairs(changed) do
         local d = vk[1] and vk[1].dimen
-        if not d then return end -- 尚未繪製過:隨鍵盤整體繪製
+        if not d then return end -- never painted yet: it is drawn with the keyboard as a whole
         x1 = math.min(x1 or d.x, d.x); y1 = math.min(y1 or d.y, d.y)
         x2 = math.max(x2 or (d.x + d.w), d.x + d.w); y2 = math.max(y2 or (d.y + d.h), d.y + d.h)
     end
@@ -288,7 +301,7 @@ local function set_key(vk, text, callback, changed, bold, scale, align_left)
     vk.hold_callback, vk.swipe_callback = nil, nil
 end
 
--- 注音條文字太長時截斷:打字時保留尾端(最新輸入),選字時保留開頭(目前的詞)
+-- Truncates a too long strip: keep the end (the newest input) while typing, the beginning (the current word) while selecting
 local function fit_strip(text, keep_tail)
     local chars = ZI.chars_of(text)
     if #chars <= STRIP_MAX_CHARS then return text end
@@ -301,10 +314,10 @@ local function fit_strip(text, keep_tail)
     return table.concat(t) .. "…"
 end
 
--- 依輸入法狀態更新候選列。內容與上次相同就完全不動(省電子紙重繪)。force = 重建按鍵後強制重畫。
---   注音條(第 2 格):打字時 = 已輸入的整串注音;選字時 = 還沒確認的注音。永遠只佔這一格,候選格不被占用。
---   打字階段:5 個候選格保持空白,最右一格是「轉換」
---   選字階段:5 個候選格是目前這個詞的候選,點一下就確認;‹ › 翻頁
+-- Updates the candidate row from the IME state. Nothing is touched if the content equals the last one (saves e-ink redraws). force = redraw after the keys were rebuilt.
+--   strip (cell 2): while typing = the whole typed Zhuyin; while selecting = the Zhuyin not confirmed yet. It always takes only this cell, so the candidate cells are never occupied.
+--   typing:    the 5 candidate cells stay blank, the rightmost is "Convert"
+--   selecting: the 5 candidate cells are the candidates of the current word, one tap confirms; [<] [>] turn pages
 update_bar = function(m, force)
     m = m or ime
     local keys = bar.keys
@@ -337,8 +350,8 @@ update_bar = function(m, force)
     refresh_keys(changed)
 end
 
--- KOReader 預設每按一個鍵都「反白 → 還原」,各強制重繪一次電子紙,然後才執行按鍵動作。
--- 候選列的按鍵一按整排就換字,反白毫無意義,一律關掉;注音鍵由設定決定(預設關,輸入框的回顯就是回饋)。
+-- By default KOReader "inverts then restores" every key it taps, forcing one e-ink redraw for each, before running the key action.
+-- For candidate row keys, which change their text as soon as they are tapped, a highlight is pointless, so it is always off; for the Zhuyin keys it follows the setting (off by default: the echo in the text box is the feedback).
 local function apply_key_highlight(kb)
     for r, row in ipairs(kb.layout or {}) do
         for _, vk in ipairs(row) do
@@ -346,12 +359,12 @@ local function apply_key_highlight(kb)
                 vk.flash_keyboard = false
             elseif not settings.key_highlight then
                 vk.flash_keyboard = false
-            end -- 開啟時維持 KOReader 的全域設定(flash_keyboard)
+            end -- when enabled, keep KOReader's global setting (flash_keyboard)
         end
     end
 end
 
--- VirtualKeyboard:addKeys 每次重建按鍵(換層、換配置)後呼叫:把候選列接上輸入法
+-- Called after every rebuild of the keys by VirtualKeyboard:addKeys (layer or layout change): connects the candidate row to the IME
 local function bind(kb)
     apply_key_highlight(kb)
     bar.kb = kb
@@ -360,9 +373,9 @@ local function bind(kb)
     if m then m.on_change = update_bar end
     update_bar(m, true)
 end
-keyboard.bind = bind -- 供測試使用
+keyboard.bind = bind -- exposed for tests
 
--- 掛在 VirtualKeyboard.addKeys 之後。重複載入本檔時只掛一次,但永遠綁到最新的版面。
+-- Hooked after VirtualKeyboard.addKeys. Loading this file again hooks only once, but always binds to the newest layout.
 VirtualKeyboard._zy_keys = keyboard.keys
 VirtualKeyboard._zy_bind = bind
 if not VirtualKeyboard._zy_hooked then
@@ -375,7 +388,7 @@ if not VirtualKeyboard._zy_hooked then
     end
 end
 
--- ===== 輸入框轉接 =====
+-- ===== text box adapter =====
 
 local function wrappedAddChars(inputbox, char)
     local m = get_ime()
@@ -389,7 +402,7 @@ local function wrappedDelChar(inputbox)
     inputbox.delChar:raw_method_call()
 end
 
--- ← / →:選字階段 → 接受目前的詞、← 退回上一個詞;其他情況先確認已輸入的內容,再照常移動游標
+-- Left / Right: while selecting, Right accepts the current word and Left goes back one word; otherwise confirm what was typed first, then move the cursor as usual
 local function arrow(name, dir)
     return function(inputbox)
         local m = ime
@@ -492,7 +505,7 @@ function keyboard:genMenuItems()
                 settings.key_highlight = not settings.key_highlight
                 G_reader_settings:saveSetting(SETTING_NAME, settings)
                 if bar.kb then
-                    -- 立即生效:開啟時把注音鍵恢復成全域設定
+                    -- takes effect at once: when enabled, restore the Zhuyin keys to the global setting
                     local global = G_reader_settings:nilOrTrue("flash_keyboard")
                     for r, row in ipairs(bar.kb.layout or {}) do
                         if r ~= keyboard.bar_row then
@@ -514,7 +527,7 @@ function keyboard:genMenuItems()
                     local time = require("ui/time")
                     local clock = function() return time.to_ms(time.now()) end
                     local bench = require("zhuyin_bench")
-                    -- 記憶體:整個 KOReader 共用同一個 Lua 堆積,所以要量「測試前基準」與「測試後」的差
+                    -- Memory: the whole of KOReader shares one Lua heap, so measure the difference between the baseline before the test and the state after it
                     collectgarbage(); collectgarbage()
                     local base_kb = collectgarbage("count")
                     local t0 = clock()
