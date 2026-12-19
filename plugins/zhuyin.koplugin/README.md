@@ -36,6 +36,8 @@ pairs, all indexed for lookup by binary search). `zyb.lua` reads it with `io.see
 search (width 32) over the syllable lattice, scoring each word with an interpolated unigram/bigram model.
 The file is produced by a separate pipeline that is not part of this repository. The word list and readings
 come from the libchewing dictionary; the frequencies were recounted from public Traditional Chinese text.
+The file is distributed under the license of its sources (LGPL-2.1 for the word list, with attribution notices
+for the corpora); see [DICTIONARY-LICENSE.md](DICTIONARY-LICENSE.md).
 
 ## Tests
 
